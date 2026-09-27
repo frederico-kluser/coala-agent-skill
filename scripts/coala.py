@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-coala.py — Motor de memória persistente CoALA sobre SQLite (apenas stdlib).
+coala.py — Motor de memória persistente CoALA sobre SQLite (apenas stdlib) · v2.
 
 Arquitetura (Sumers et al., "Cognitive Architectures for Language Agents"):
   - Memória Episódica    -> registos cronológicos ancorados no tempo
@@ -9,7 +9,14 @@ Arquitetura (Sumers et al., "Cognitive Architectures for Language Agents"):
   - Memória Procedimental-> conhecimento executável (skills, comandos, contratos)
   - Working Memory       -> `recall` materializa excertos orçamentados p/ prompt
 
-Base de dados: ~/.coala-memory/coala.sqlite  (override: env COALA_DB ou --db)
+Memória LOCAL por projeto — NÃO existe memória global. A base vive em
+  <projeto>/.agents/<projeto>-coala-memory-agent-skill/memory/coala.sqlite
+e é resolvida por esta ordem (a primeira que se aplica):
+  1. --db <caminho>      2. env COALA_DB
+  3. motor vendorizado: este ficheiro está em <x>-coala-memory-agent-skill/scripts/
+  4. descoberta: sobe a partir do diretório atual até .agents/*-coala-memory-agent-skill/coala.json
+  5. nada encontrado -> erro (exit 3) com a instrução de instalação; nunca cai numa base global.
+
 Modo WAL ativo. FTS5 (BM25) para ranking léxico + vetores para ranking semântico,
 fusão Reciprocal Rank Fusion (RRF) executada em SQL com funções de janela.
 
@@ -19,6 +26,8 @@ Uso:  python3 scripts/coala.py <comando> [opções]   |   python3 scripts/coala.
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import glob
 import hashlib
 import io
 import json
@@ -26,12 +35,17 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import struct
+import subprocess
 import sys
 import tempfile
+import urllib.parse
 from datetime import datetime, timezone
 
 # ----------------------------------------------------------------- constantes
+ENGINE_VERSION = "2.0.0"
+SCHEMA_VERSION = 2               # PRAGMA user_version (v0/v1 = esquema original, sem meta)
 RRF_K = 60                       # constante k da fórmula RRF (Cormack et al., 2009)
 EMBED_DIMS = 256                 # dimensões do vetor (fallback hashing)
 CHUNK_MAX_CHARS = 1200           # tamanho máximo de um chunk
@@ -42,6 +56,20 @@ DEFAULT_BUDGET = 2000            # orçamento padrão do recall (tokens estimado
 DB_ENV = "COALA_DB"
 W_FTS_ENV = "COALA_RRF_W_FTS"
 W_VEC_ENV = "COALA_RRF_W_VEC"
+
+SKILL_SUFFIX = "-coala-memory-agent-skill"   # convenção: <projeto>-coala-memory-agent-skill
+MANIFEST_NAME = "coala.json"                 # manifesto da instalação local
+INGEST_CONFIG_NAME = "ingest.json"           # fontes de material do projeto
+DB_SUBPATH = ("memory", "coala.sqlite")
+INSTALL_HINT = ("python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
+                " install --project <raiz-do-projeto>")
+# memória global aposentada em 2026-09-26: só é referida para o `doctor` avisar se ressurgir
+LEGACY_GLOBAL_DB = os.path.join(os.path.expanduser("~"), ".coala-memory", "coala.sqlite")
+
+MEMORY_TYPES = ("episodic", "semantic", "procedural")
+ORIGINS = ("owner", "agent", "untrusted", "system")
+REQUIRED_TABLES = ("memory_entries", "entity_nodes", "entity_edges", "chunks", "chunks_fts",
+                   "provenance", "coala_meta", "ingest_sources")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS memory_entries (
@@ -79,6 +107,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks',
 CREATE TABLE IF NOT EXISTS provenance (
   entry_id INTEGER PRIMARY KEY REFERENCES memory_entries(id),
   note TEXT
+);
+CREATE TABLE IF NOT EXISTS coala_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ingest_sources (
+  path TEXT PRIMARY KEY,
+  sha256 TEXT NOT NULL,
+  size INTEGER,
+  segments INTEGER NOT NULL,
+  key_base TEXT NOT NULL,
+  rule TEXT,
+  ingested_at TEXT NOT NULL,
+  git_commit TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memory_supersession ON memory_entries(supersession_key, superseded_by);
 CREATE INDEX IF NOT EXISTS idx_memory_type ON memory_entries(memory_type);
@@ -122,6 +164,10 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
 def est_tokens(text: str) -> int:
     """Estimativa determinística de tokens: ceil(chars / 4), mínimo 1."""
     if not text:
@@ -160,6 +206,28 @@ def chunk_text(text: str, max_chars: int = CHUNK_MAX_CHARS) -> list:
     if current:
         chunks.append(current)
     return chunks or [text[:max_chars]]
+
+
+def file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def engine_version_of(path: str) -> str:
+    """Lê ENGINE_VERSION de um coala.py (sem o importar)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            m = re.search(r'^ENGINE_VERSION\s*=\s*"([^"]+)"', fh.read(), re.M)
+        return m.group(1) if m else "?"
+    except OSError:
+        return "?"
+
+
+def ro_uri(path: str) -> str:
+    return "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
 
 
 # --------------------------------------------------- embeddings (fallback local)
@@ -207,6 +275,7 @@ SECRET_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), "sk-[REDACTADO]"),
     (re.compile(r"\bwhsec_[A-Za-z0-9_\-]{6,}"), "whsec_[REDACTADO]"),
     (re.compile(r"\bcfut_[A-Za-z0-9_\-]{6,}"), "cfut_[REDACTADO]"),
+    (re.compile(r"\bgd_pat_[A-Za-z0-9_\-]{10,}"), "gd_pat_[REDACTADO]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "gh*_[REDACTADO]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "github_pat_[REDACTADO]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "AKIA[REDACTADO]"),
@@ -248,18 +317,95 @@ def emit(text: str) -> None:
     sys.stdout.flush()
 
 
-# -------------------------------------------------------------------- base dados
-def db_path(override: str = None) -> str:
+# ------------------------------------------------------- resolução da base local
+def skill_dir_of_engine(engine_file: str = None):
+    """Se o motor está vendorizado em <x>-coala-memory-agent-skill/scripts/, devolve a skill."""
+    here = os.path.dirname(os.path.abspath(engine_file or __file__))
+    skill = os.path.dirname(here)
+    if os.path.basename(here) == "scripts" and os.path.basename(skill).endswith(SKILL_SUFFIX):
+        return skill
+    return None
+
+
+def skill_dir_of_db(path: str):
+    """Se a base está em <x>-coala-memory-agent-skill/memory/, devolve a skill."""
+    mem = os.path.dirname(os.path.abspath(path))
+    skill = os.path.dirname(mem)
+    if os.path.basename(mem) == DB_SUBPATH[0] and os.path.basename(skill).endswith(SKILL_SUFFIX):
+        return skill
+    return None
+
+
+def project_root_of(skill_dir: str) -> str:
+    """<projeto>/.agents/<skill> -> <projeto>."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(skill_dir)))
+
+
+def find_project_skill(start: str = None):
+    """Sobe a partir de `start` até encontrar .agents/*-coala-memory-agent-skill/coala.json."""
+    d = os.path.abspath(start or os.getcwd())
+    while True:
+        agents = os.path.join(d, ".agents")
+        if os.path.isdir(agents):
+            try:
+                names = sorted(os.listdir(agents))
+            except OSError:
+                names = []
+            found = [os.path.join(agents, n) for n in names
+                     if n.endswith(SKILL_SUFFIX)
+                     and os.path.isfile(os.path.join(agents, n, MANIFEST_NAME))]
+            if len(found) > 1:
+                raise UsageError(
+                    f"há mais do que uma memória CoALA em {agents} "
+                    f"({', '.join(os.path.basename(f) for f in found)})",
+                    "indica qual usar com --db <skill>/memory/coala.sqlite")
+            if found:
+                return found[0]
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def resolve_db(override: str = None, cwd: str = None, env=None, engine_file: str = None):
+    """Devolve (caminho_da_base, como_foi_resolvida, skill_dir|None). Nunca usa base global."""
+    env = os.environ if env is None else env
     if override:
-        return os.path.abspath(os.path.expanduser(override))
-    env = os.environ.get(DB_ENV)
-    if env:
-        return os.path.abspath(os.path.expanduser(env))
-    return os.path.join(os.path.expanduser("~"), ".coala-memory", "coala.sqlite")
+        p = os.path.abspath(os.path.expanduser(override))
+        return p, "--db", skill_dir_of_db(p)
+    if env.get(DB_ENV):
+        p = os.path.abspath(os.path.expanduser(env[DB_ENV]))
+        return p, f"env {DB_ENV}", skill_dir_of_db(p)
+    skill = skill_dir_of_engine(engine_file)
+    if skill:
+        return os.path.join(skill, *DB_SUBPATH), "motor da skill local", skill
+    skill = find_project_skill(cwd)
+    if skill:
+        return os.path.join(skill, *DB_SUBPATH), "descoberta a partir do diretório atual", skill
+    start = os.path.abspath(cwd or os.getcwd())
+    raise DependencyError(
+        f"nenhuma memória CoALA local encontrada a partir de {start} (procura "
+        f".agents/*{SKILL_SUFFIX}/{MANIFEST_NAME}; não existe memória global)",
+        f"instala a memória no projeto com `{INSTALL_HINT}` ou indica --db <caminho>")
+
+
+def db_path(override: str = None) -> str:
+    return resolve_db(override)[0]
+
+
+# -------------------------------------------------------------------- base dados
+def harden_perms(path: str) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        p = path + suffix
+        if os.path.exists(p):
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
 
 
 def init_schema(conn: sqlite3.Connection) -> str:
-    """Cria o esquema (idempotente). Devolve o nome do backend vetorial."""
+    """Cria/migra o esquema (idempotente, só aditivo). Devolve o nome do backend vetorial."""
     try:
         conn.executescript(SCHEMA_SQL)
     except sqlite3.OperationalError as exc:
@@ -267,8 +413,23 @@ def init_schema(conn: sqlite3.Connection) -> str:
             raise DependencyError(
                 f"o SQLite desta máquina não tem FTS5 ({exc})",
                 "instala um SQLite compilado com FTS5 (padrão no Python ≥3.9 do sistema) "
-                "ou define COALA_DB numa instalação alternativa")
+                "ou usa outro python3")
         raise CoalaError(f"falha ao criar o esquema ({exc})", "verifica permissões do ficheiro DB")
+
+    ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    if ver < SCHEMA_VERSION:
+        ts = now_iso()
+        first = conn.execute("SELECT MIN(recorded_at) FROM memory_entries").fetchone()[0]
+        conn.execute("INSERT OR IGNORE INTO coala_meta(key, value) VALUES ('created_at', ?)",
+                     (first or ts,))
+        conn.execute("INSERT OR REPLACE INTO coala_meta(key, value) VALUES ('schema_version', ?)",
+                     (str(SCHEMA_VERSION),))
+        conn.execute("INSERT OR REPLACE INTO coala_meta(key, value) VALUES ('schema_migrated_at', ?)",
+                     (ts,))
+        conn.execute("INSERT OR REPLACE INTO coala_meta(key, value) VALUES ('engine_version', ?)",
+                     (ENGINE_VERSION,))
+        conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+        conn.commit()
 
     backend = "hashing-256"
     try:  # extensão opcional sqlite-vec; nunca falhar por falta dela
@@ -287,9 +448,8 @@ def init_schema(conn: sqlite3.Connection) -> str:
     return backend
 
 
-def connect(override: str = None):
-    """Abre a DB (WAL) e garante o esquema. Devolve (conn, path, backend)."""
-    path = db_path(override)
+def connect_path(path: str):
+    """Abre a base num caminho explícito (WAL, FK, busy_timeout) e garante o esquema."""
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
         os.makedirs(parent, mode=0o700, exist_ok=True)
@@ -298,17 +458,33 @@ def connect(override: str = None):
     except sqlite3.Error as exc:
         raise CoalaError(
             f"não foi possível abrir a base de dados em {path} ({exc})",
-            "verifica permissões do diretório ou define COALA_DB para outro caminho")
+            "verifica permissões do diretório ou indica --db para outro caminho")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
     backend = init_schema(conn)
+    harden_perms(path)
     return conn, path, backend
+
+
+def connect(override: str = None):
+    """Resolve a base local (ver docstring do módulo) e abre-a. Devolve (conn, path, backend)."""
+    path, _how, _skill = resolve_db(override)
+    return connect_path(path)
+
+
+def open_ro(path: str) -> sqlite3.Connection:
+    """Ligação só-de-leitura (nunca escreve, nunca cria)."""
+    if not os.path.isfile(path):
+        raise CoalaError(f"a base {path} não existe", "confirma o caminho (ou corre `init`)")
+    conn = sqlite3.connect(ro_uri(path), uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def table_names(conn) -> set:
+    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
 # --------------------------------------------------------------- proveniência
@@ -332,6 +508,17 @@ def supersede_entry(conn, old_id: int, new_id: int, ts: str) -> bool:
     add_provenance(conn, old_id, f"Suplantado por #{new_id} em {ts}")
     add_provenance(conn, new_id, f"Suplanta #{old_id}")
     return True
+
+
+def expire_entry(conn, entry_id: int, ts: str, reason: str) -> bool:
+    """Fecha o tempo de validade de um registo ativo (sem o apagar nem reescrever)."""
+    cur = conn.execute(
+        "UPDATE memory_entries SET valid_until=? WHERE id=? AND superseded_by IS NULL"
+        " AND (valid_until IS NULL OR valid_until > ?)", (ts, entry_id, ts))
+    if cur.rowcount:
+        add_provenance(conn, entry_id, f"Expirado em {ts}: {reason}")
+        return True
+    return False
 
 
 def index_content(conn, backend: str, entry_id: int, content: str) -> int:
@@ -414,7 +601,8 @@ def link_entities(conn, src_id: int, dst_id: int, rel: str) -> bool:
 
 # ------------------------------------------------------------------ filtros/busca
 def build_filter(mtype: str = None, tags: list = None, include_superseded: bool = False,
-                 include_expired: bool = False, now: str = None):
+                 include_expired: bool = False, now: str = None, any_tags: list = None):
+    """`tags` = TODAS têm de estar presentes (AND); `any_tags` = basta UMA (OR)."""
     conds = []
     params = []
     if not include_superseded:
@@ -428,6 +616,10 @@ def build_filter(mtype: str = None, tags: list = None, include_superseded: bool 
     for tag in (tags or []):
         conds.append("(',' || LOWER(COALESCE(e.tags,'')) || ',') LIKE ?")
         params.append(f"%,{tag.strip().lower()},%")
+    anyt = [t.strip().lower() for t in (any_tags or []) if t.strip()]
+    if anyt:
+        conds.append("(" + " OR ".join("(',' || LOWER(COALESCE(e.tags,'')) || ',') LIKE ?" for _ in anyt) + ")")
+        params += [f"%,{t},%" for t in anyt]
     where = (" AND " + " AND ".join(conds)) if conds else ""
     return where, params
 
@@ -601,14 +793,771 @@ def entry_lines(row, extra: str = None) -> str:
     return head + "\n" + row["content"].strip()
 
 
+# ------------------------------------------------------------ ingestão (material)
+INGEST_MODES = ("markdown", "text", "whole", "pdf")
+DEFAULT_EXCLUDES = [".git/**", "**/.git/**", "node_modules/**", "**/node_modules/**",
+                    ".agents/**", ".claude/**", "dist/**", "build/**", ".next/**", "out/**",
+                    "**/__pycache__/**"]
+TEXT_MAX_BYTES = 2 * 1024 * 1024
+MAX_SEG_CHARS = CHUNK_MAX_CHARS   # segmentos de material alinhados com os chunks
+
+
+def split_paragraphs(text: str) -> list:
+    return [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+
+
+def pack(paras: list, max_chars: int = MAX_SEG_CHARS, repeat_head: str = "") -> list:
+    """Empacota parágrafos em segmentos ≤ max_chars; parte parágrafos gigantes."""
+    segs, cur = [], repeat_head
+    for p in paras:
+        while len(p) > max_chars:                      # parágrafo maior que o segmento
+            if cur.strip():
+                segs.append(cur.strip())
+                cur = repeat_head
+            cut = p.rfind(" ", 0, max_chars)
+            cut = cut if cut > 0 else max_chars
+            segs.append((repeat_head + p[:cut]).strip())
+            p = p[cut:].strip()
+        if len(cur) + len(p) + 2 > max_chars and cur.strip():
+            segs.append(cur.strip())
+            cur = repeat_head
+        cur += p + "\n\n"
+    if cur.strip():
+        segs.append(cur.strip())
+    return segs
+
+
+def segments_markdown(text: str, head_prefix: str = "") -> list:
+    """Segmenta markdown por cabeçalhos, mantendo o cabeçalho em cada segmento."""
+    lines = text.splitlines()
+    blocks, head, buf = [], None, []
+    for ln in lines:
+        if re.match(r"^#{1,4}\s", ln):
+            blocks.append((head, "\n".join(buf).strip()))
+            head, buf = ln.strip(), []
+        else:
+            buf.append(ln)
+    blocks.append((head, "\n".join(buf).strip()))
+    segs = []
+    for head, body in blocks:
+        if not body and not head:
+            continue
+        repeat = (head + "\n\n") if head else head_prefix
+        content_head = (head_prefix + "\n\n" if head_prefix else "")
+        for s in pack(split_paragraphs(body), repeat_head=repeat):
+            segs.append((content_head + s).strip())
+    return segs
+
+
+def segments_pdf(pdf_path: str, rel: str, max_pages: int = 0, warn=None) -> list:
+    """Extrai texto (pdftotext) e segmenta por páginas, com marcador de página."""
+    cmd = ["pdftotext", "-q", "-enc", "UTF-8", pdf_path, "-"]
+    if max_pages:
+        cmd[2:2] = ["-f", "1", "-l", str(max_pages)]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if warn:
+            warn(f"{rel}: pdftotext falhou ({exc}) — ignorado")
+        return None
+    if out.returncode != 0:
+        if warn:
+            warn(f"{rel}: pdftotext saiu com {out.returncode} — ignorado")
+        return None
+    segs = []
+    for pageno, page in enumerate(out.stdout.split("\f"), start=1):
+        paras = split_paragraphs(page)
+        if not paras:
+            continue
+        for s in pack(paras, repeat_head=f"[{rel} · pág. {pageno}]\n\n"):
+            segs.append(s)
+    return segs
+
+
+def read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except UnicodeDecodeError:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+
+
+def load_ingest_config(path: str) -> dict:
+    """Lê e valida o ingest.json (fontes de material do projeto)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except OSError as exc:
+        raise CoalaError(f"não foi possível ler {path} ({exc})", "confirma o caminho do ingest.json")
+    except json.JSONDecodeError as exc:
+        raise CoalaError(f"{path} não é JSON válido (linha {exc.lineno}: {exc.msg})",
+                         "corrige o ficheiro (ver references/instalar.md da coala-agent-skill)")
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("rules"), list):
+        raise CoalaError(f"{path} não tem a lista `rules`", "define `rules: [{name, include, mode, type, origin, tags}]`")
+    cfg.setdefault("key_prefix", "proj")
+    cfg.setdefault("path_prefix", "")
+    excludes = list(DEFAULT_EXCLUDES)
+    for ex in cfg.get("exclude") or []:
+        if ex not in excludes:
+            excludes.append(ex)
+    cfg["_exclude"] = excludes
+    names = set()
+    for i, rule in enumerate(cfg["rules"]):
+        where = f"{path}: rules[{i}]"
+        if not isinstance(rule, dict):
+            raise CoalaError(f"{where} não é um objeto", "cada regra é {name, include, mode, type, origin, tags}")
+        name = rule.get("name")
+        if not name or name in names:
+            raise CoalaError(f"{where}: `name` em falta ou repetido ({name!r})", "dá um nome único a cada regra")
+        names.add(name)
+        inc = rule.get("include")
+        if isinstance(inc, str):
+            inc = [inc]
+        if not inc or not all(isinstance(x, str) and x for x in inc):
+            raise CoalaError(f"{where}: `include` vazio", "lista padrões glob relativos à raiz (ex.: docs/**/*.md)")
+        rule["include"] = inc
+        rule.setdefault("mode", "markdown")
+        rule.setdefault("type", "semantic")
+        rule.setdefault("origin", "agent")
+        rule.setdefault("tags", "")
+        if rule["mode"] not in INGEST_MODES:
+            raise CoalaError(f"{where}: mode {rule['mode']!r} inválido", f"usa um de {', '.join(INGEST_MODES)}")
+        if rule["type"] not in MEMORY_TYPES:
+            raise CoalaError(f"{where}: type {rule['type']!r} inválido", f"usa um de {', '.join(MEMORY_TYPES)}")
+        if rule["origin"] not in ORIGINS:
+            raise CoalaError(f"{where}: origin {rule['origin']!r} inválido", f"usa um de {', '.join(ORIGINS)}")
+    graph = cfg.get("graph") or {}
+    for e in graph.get("edges") or []:
+        if not (isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) and x for x in e)):
+            raise CoalaError(f"{path}: aresta inválida {e!r}", "usa [origem, relação, destino]")
+    return cfg
+
+
+def expand_sources(cfg: dict, root: str) -> list:
+    """Atribui cada ficheiro à PRIMEIRA regra que o apanha. Devolve [(relpath, regra)] ordenado."""
+    assigned, order = {}, []
+    for rule in cfg["rules"]:
+        for pat in rule["include"]:
+            for p in sorted(glob.glob(os.path.join(root, pat), recursive=True)):
+                if not os.path.isfile(p):
+                    continue
+                rel = os.path.relpath(p, root).replace(os.sep, "/")
+                if rel.startswith("../") or rel in assigned:
+                    continue
+                if any(fnmatch.fnmatch(rel, ex) for ex in cfg["_exclude"]):
+                    continue
+                assigned[rel] = rule
+                order.append(rel)
+    return [(rel, assigned[rel]) for rel in order]
+
+
+def logical_path(cfg: dict, relpath: str) -> str:
+    prefix = (cfg.get("path_prefix") or "").strip("/")
+    return f"{prefix}/{relpath}" if prefix else relpath
+
+
+def rule_tags(rule: dict, relpath: str) -> str:
+    base = os.path.basename(relpath)
+    stem = os.path.splitext(base)[0]
+    parent = os.path.basename(os.path.dirname(relpath))
+    tags = rule.get("tags") or ""
+    for k, v in (("{stem}", stem), ("{name}", base), ("{dir}", parent), ("{rule}", rule["name"])):
+        tags = tags.replace(k, v)
+    return tags or None
+
+
+def segment_file(abs_path: str, logical: str, rule: dict, pdf_pages: int = 0, warn=None):
+    """Devolve a lista de segmentos, ou None se o ficheiro foi ignorado (aviso emitido)."""
+    mode = rule["mode"]
+    if mode == "pdf":
+        if not shutil.which("pdftotext"):
+            if warn:
+                warn(f"{logical}: pdftotext ausente — regra `{rule['name']}` ignorada (instala poppler)")
+            return None
+        return segments_pdf(abs_path, logical, max_pages=pdf_pages, warn=warn)
+    limit = int(rule.get("max_bytes") or TEXT_MAX_BYTES)
+    if os.path.getsize(abs_path) > limit:
+        if warn:
+            warn(f"{logical}: {os.path.getsize(abs_path)} bytes > max_bytes {limit} — ignorado")
+        return None
+    text = read_text(abs_path)
+    if mode == "markdown":
+        return segments_markdown(text)
+    if mode == "text":
+        return pack(split_paragraphs(text), repeat_head=f"[{logical}]\n\n")
+    return [f"[{logical}]\n\n```\n{text}\n```"]          # whole
+
+
+def segment_keys(key_base: str, mode: str, n: int) -> list:
+    if mode == "whole":
+        return [key_base][:n]
+    width = 4 if mode == "pdf" else 3
+    return [f"{key_base}#{i:0{width}d}" for i in range(n)]
+
+
+def git_head(root: str):
+    try:
+        out = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def live_entries_for_base(conn, key_base: str, now: str) -> list:
+    return conn.execute(
+        "SELECT id, supersession_key AS k FROM memory_entries WHERE superseded_by IS NULL"
+        " AND (valid_until IS NULL OR valid_until > ?)"
+        " AND (supersession_key = ? OR substr(supersession_key, 1, ?) = ?)",
+        (now, key_base, len(key_base) + 1, key_base + "#")).fetchall()
+
+
+def apply_graph(conn, graph: dict):
+    """Entidades/arestas declaradas no ingest.json (idempotente)."""
+    if not graph:
+        return 0, 0
+    new_e = new_x = 0
+    for ent in graph.get("entities") or []:
+        name = (ent.get("name") or "").strip() if isinstance(ent, dict) else str(ent).strip()
+        if not name:
+            continue
+        kind = ent.get("kind") if isinstance(ent, dict) else None
+        if conn.execute("SELECT 1 FROM entity_nodes WHERE name=?", (name,)).fetchone() is None:
+            conn.execute("INSERT INTO entity_nodes(name, kind) VALUES (?,?)", (name, kind or "conceito"))
+            new_e += 1
+    for src, rel, dst in graph.get("edges") or []:
+        before = conn.execute("SELECT COUNT(*) FROM entity_nodes").fetchone()[0]
+        a, b = ensure_entities(conn, [src, dst])
+        new_e += conn.execute("SELECT COUNT(*) FROM entity_nodes").fetchone()[0] - before
+        if link_entities(conn, a, b, rel):
+            new_x += 1
+    return new_e, new_x
+
+
+def run_ingest(conn, backend, cfg: dict, root: str, only: list = None, pdf_pages: int = 0,
+               dry_run: bool = False, verbose: bool = False) -> dict:
+    """
+    Ingestão idempotente guiada pelo ingest.json:
+      conteúdo e metadados iguais = NO-OP · conteúdo ou tipo/origem/tags/fonte mudaram =
+      nova versão por supersessão (mesma chave) ·
+      segmento/ficheiro desapareceu = o registo EXPIRA (valid_until), nunca é apagado.
+    """
+    now = now_iso()
+    warnings, details = [], []
+    warn = warnings.append
+    rule_names = [r["name"] for r in cfg["rules"]]
+    if only:
+        bad = [n for n in only if n not in rule_names]
+        if bad:
+            raise UsageError(f"regra(s) desconhecida(s): {', '.join(bad)}",
+                             f"usa --only com {', '.join(rule_names)}")
+    assignment = expand_sources(cfg, root)
+    assigned_paths = {p for p, _ in assignment}
+    selected = [(p, r) for p, r in assignment if not only or r["name"] in only]
+    has_sources = "ingest_sources" in table_names(conn)
+    head = git_head(root)
+    stats = {n: dict(files=0, segments=0, new=0, same=0, updated=0, expired=0, skipped=0)
+             for n in rule_names}
+
+    for relpath, rule in selected:
+        st = stats[rule["name"]]
+        abs_path = os.path.join(root, relpath)
+        logical = logical_path(cfg, relpath)
+        key_base = f"{cfg['key_prefix']}/{logical}"
+        segs = segment_file(abs_path, logical, rule, pdf_pages=pdf_pages, warn=warn)
+        if segs is None:
+            st["skipped"] += 1
+            continue
+        st["files"] += 1
+        st["segments"] += len(segs)
+        tags = rule_tags(rule, relpath)
+        keys = segment_keys(key_base, rule["mode"], len(segs))
+        f_new = f_upd = f_same = f_exp = 0
+        for key, content in zip(keys, segs):
+            row = conn.execute(
+                "SELECT id, content, valid_until, memory_type, origin_class, tags, source"
+                " FROM memory_entries WHERE supersession_key=? AND superseded_by IS NULL"
+                " ORDER BY id DESC LIMIT 1", (key,)).fetchone()
+            live = row is not None and (row["valid_until"] is None or row["valid_until"] > now)
+            same_meta = row is not None and (row["memory_type"], row["origin_class"], row["tags"] or None,
+                                             row["source"]) == (rule["type"], rule["origin"], tags, logical)
+            if live and row["content"] == content and same_meta:
+                f_same += 1
+                continue
+            if dry_run:
+                if row is None:
+                    f_new += 1
+                else:
+                    f_upd += 1
+                continue
+            entry_id, sup = insert_entry(conn, backend, rule["type"], content, rule["origin"],
+                                         key=key, source=logical, tags=tags)
+            add_provenance(conn, entry_id, f"Ingerido de {logical} (regra {rule['name']}) em {now}")
+            if sup:
+                f_upd += 1
+            else:
+                f_new += 1
+        keyset = set(keys)
+        for r in live_entries_for_base(conn, key_base, now):
+            if r["k"] in keyset:
+                continue
+            f_exp += 1
+            if not dry_run:
+                expire_entry(conn, r["id"], now, f"segmento já não existe em {logical}")
+        st["new"] += f_new
+        st["updated"] += f_upd
+        st["same"] += f_same
+        st["expired"] += f_exp
+        if verbose:
+            details.append(f"  · {logical}: {len(segs)} seg · novos={f_new} iguais={f_same}"
+                           f" atualizados={f_upd} expirados={f_exp}")
+        if not dry_run:
+            sha = file_sha256(abs_path)
+            size = os.path.getsize(abs_path)
+            prev = conn.execute("SELECT * FROM ingest_sources WHERE path=?", (relpath,)).fetchone()
+            if prev is None or (prev["sha256"], prev["segments"], prev["key_base"], prev["rule"]) != (
+                    sha, len(segs), key_base, rule["name"]):
+                conn.execute(
+                    "INSERT OR REPLACE INTO ingest_sources(path, sha256, size, segments, key_base,"
+                    " rule, ingested_at, git_commit) VALUES (?,?,?,?,?,?,?,?)",
+                    (relpath, sha, size, len(segs), key_base, rule["name"], now, head))
+            conn.commit()
+
+    removed = []
+    if has_sources:
+        rows = conn.execute("SELECT * FROM ingest_sources WHERE segments > 0").fetchall()
+        for r in rows:
+            if r["path"] in assigned_paths:
+                continue
+            if only and r["rule"] not in only:
+                continue
+            n_exp = 0
+            for e in live_entries_for_base(conn, r["key_base"], now):
+                n_exp += 1
+                if not dry_run:
+                    expire_entry(conn, e["id"], now, f"fonte {r['path']} removida/excluída")
+            removed.append({"path": r["path"], "expired": n_exp})
+            if r["rule"] in stats:
+                stats[r["rule"]]["expired"] += n_exp
+            if not dry_run:
+                conn.execute("UPDATE ingest_sources SET segments=0, sha256='(removido)', ingested_at=?"
+                             " WHERE path=?", (now, r["path"]))
+        if not dry_run:
+            conn.commit()
+
+    ent_new = edge_new = 0
+    if not dry_run and not only:
+        ent_new, edge_new = apply_graph(conn, cfg.get("graph"))
+        conn.commit()
+    totals = {k: sum(s[k] for s in stats.values())
+              for k in ("files", "segments", "new", "same", "updated", "expired", "skipped")}
+    return {"root": root, "dry_run": dry_run, "rules": stats, "removed": removed,
+            "graph": {"entities_new": ent_new, "edges_new": edge_new},
+            "totals": totals, "warnings": warnings, "details": details, "git_commit": head}
+
+
+def freshness_report(conn, cfg: dict, root: str) -> dict:
+    """Compara os ficheiros atuais com a última ingestão (sha256 por ficheiro)."""
+    assignment = expand_sources(cfg, root)
+    assigned = {p for p, _ in assignment}
+    rows = {}
+    if "ingest_sources" in table_names(conn):
+        rows = {r["path"]: r for r in conn.execute("SELECT * FROM ingest_sources").fetchall()}
+    fresh, stale, new, removed = [], [], [], []
+    for p, _rule in assignment:
+        row = rows.get(p)
+        if row is None or row["segments"] == 0:
+            new.append(p)
+        elif file_sha256(os.path.join(root, p)) != row["sha256"]:
+            stale.append(p)
+        else:
+            fresh.append(p)
+    for p, row in rows.items():
+        if p not in assigned and row["segments"] > 0:
+            removed.append(p)
+    return {"fresh": fresh, "stale": stale, "new": new, "removed": removed}
+
+
+# ------------------------------------------------------------------------ doctor
+def _mode(path: str):
+    try:
+        return stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return None
+
+
+def doctor_report(path: str, how: str, skill: str = None, deep: bool = False,
+                  freshness: bool = True) -> list:
+    checks = []
+
+    def add(level, name, detail, solution=None):
+        checks.append({"level": level, "check": name, "detail": str(detail), "solution": solution})
+
+    ok_py = sys.version_info >= (3, 8)
+    add("OK" if ok_py else "FAIL", "python3", ".".join(map(str, sys.version_info[:3])),
+        None if ok_py else "usa Python ≥ 3.8")
+    add("OK", "sqlite", sqlite3.sqlite_version)
+    try:
+        m = sqlite3.connect(":memory:")
+        m.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+        m.close()
+        add("OK", "fts5", "disponível")
+    except sqlite3.Error as exc:
+        add("FAIL", "fts5", f"indisponível ({exc})", "usa um python3/SQLite com FTS5")
+    try:
+        import sqlite_vec  # type: ignore  # noqa: F401
+        add("OK", "sqlite-vec", "disponível (kNN nativo)")
+    except Exception:
+        add("INFO", "sqlite-vec", "ausente — fallback vetorial hashing-256 (degradação graciosa)")
+    pdft = shutil.which("pdftotext")
+    add("OK" if pdft else "INFO", "pdftotext",
+        pdft or "ausente — regras `pdf` do ingest são ignoradas (instala poppler)")
+    add("INFO", "base", f"{path} ({how})")
+    if skill:
+        add("INFO", "skill local", skill)
+    if not os.path.isfile(path):
+        add("FAIL", "base existe", f"{path} não existe",
+            "corre `coala.py init` ou reinstala com o instalador")
+        return checks
+
+    parent = os.path.dirname(path)
+    dm = _mode(parent)
+    ok = dm is not None and dm & 0o077 == 0
+    add("OK" if ok else "WARN", "permissões da pasta", oct(dm) if dm is not None else "?",
+        None if ok else f"chmod 700 {parent}")
+    for suffix in ("", "-wal", "-shm"):
+        p = path + suffix
+        if os.path.exists(p):
+            fm = _mode(p)
+            ok = fm is not None and fm & 0o077 == 0
+            add("OK" if ok else "WARN", f"permissões {os.path.basename(p)}", oct(fm),
+                None if ok else f"chmod 600 {p}")
+
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        add("OK" if jm.lower() == "wal" else "WARN", "journal_mode", jm,
+            None if jm.lower() == "wal" else "abre a base com o motor (ativa WAL)")
+        chk = conn.execute("PRAGMA integrity_check" if deep else "PRAGMA quick_check").fetchone()[0]
+        add("OK" if chk == "ok" else "FAIL",
+            "integridade (" + ("integrity_check" if deep else "quick_check") + ")", chk,
+            None if chk == "ok" else "restaura um backup: `coala.py restore --from <ficheiro> --yes`")
+        tables = table_names(conn)
+        missing = [t for t in REQUIRED_TABLES if t not in tables]
+        add("OK" if not missing else "FAIL", "esquema",
+            "tabelas completas" if not missing else "faltam: " + ", ".join(missing),
+            None if not missing else "corre `coala.py init` (aditivo, idempotente)")
+        if "memory_entries" not in tables or "chunks" not in tables:
+            return checks
+        uv = conn.execute("PRAGMA user_version").fetchone()[0]
+        add("OK" if uv == SCHEMA_VERSION else "WARN", "versão do esquema",
+            f"v{uv} (motor v{ENGINE_VERSION} espera v{SCHEMA_VERSION})",
+            None if uv == SCHEMA_VERSION else "corre `coala.py init` para migrar (aditivo)")
+
+        def q1(sql, *a):
+            return conn.execute(sql, a).fetchone()[0]
+
+        try:
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+            add("OK", "índice FTS5", "integrity-check ok")
+        except sqlite3.Error as exc:
+            add("FAIL", "índice FTS5", str(exc),
+                "reconstrói com `INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')` ou restaura um backup")
+        n_chunks = q1("SELECT COUNT(*) FROM chunks")
+        n_doc = q1("SELECT COUNT(*) FROM chunks_fts_docsize") if "chunks_fts_docsize" in tables else n_chunks
+        add("OK" if n_doc == n_chunks else "WARN", "chunks ↔ FTS5", f"{n_chunks} chunks · {n_doc} indexados",
+            None if n_doc == n_chunks else "reconstrói o índice (`rebuild`)")
+        orphans = q1("SELECT COUNT(*) FROM chunks c LEFT JOIN memory_entries e ON e.id=c.entry_id"
+                     " WHERE e.id IS NULL")
+        add("OK" if orphans == 0 else "FAIL", "chunks órfãos", orphans,
+            None if orphans == 0 else "restaura um backup (não apagues à mão)")
+        nochunk = q1("SELECT COUNT(*) FROM memory_entries e WHERE NOT EXISTS"
+                     " (SELECT 1 FROM chunks c WHERE c.entry_id=e.id)")
+        add("OK" if nochunk == 0 else "WARN", "registos sem chunks", nochunk,
+            None if nochunk == 0 else "esses registos não aparecem na busca — reinsere-os com `supersede`")
+        dangling = q1("SELECT COUNT(*) FROM memory_entries e WHERE e.superseded_by IS NOT NULL"
+                      " AND NOT EXISTS (SELECT 1 FROM memory_entries x WHERE x.id=e.superseded_by)")
+        add("OK" if dangling == 0 else "FAIL", "cadeia de supersessão", "íntegra" if dangling == 0
+            else f"{dangling} apontam para ids inexistentes",
+            None if dangling == 0 else "restaura um backup")
+        dups = conn.execute(
+            "SELECT supersession_key AS k, COUNT(*) AS n FROM memory_entries WHERE superseded_by IS NULL"
+            " AND supersession_key IS NOT NULL GROUP BY 1 HAVING n > 1 LIMIT 5").fetchall()
+        add("OK" if not dups else "FAIL", "uma versão ativa por chave",
+            "ok" if not dups else ", ".join(f"{r['k']}×{r['n']}" for r in dups),
+            None if not dups else "suplanta as versões a mais com `supersede <id>`")
+        noprov = q1("SELECT COUNT(*) FROM memory_entries e WHERE NOT EXISTS"
+                    " (SELECT 1 FROM provenance p WHERE p.entry_id=e.id)")
+        add("OK" if noprov == 0 else "WARN", "proveniência", "todos os registos têm nota" if noprov == 0
+            else f"{noprov} registos sem nota")
+        now = now_iso()
+        total = q1("SELECT COUNT(*) FROM memory_entries")
+        sup = q1("SELECT COUNT(*) FROM memory_entries WHERE superseded_by IS NOT NULL")
+        exp = q1("SELECT COUNT(*) FROM memory_entries WHERE superseded_by IS NULL"
+                 " AND valid_until IS NOT NULL AND valid_until <= ?", now)
+        by_type = ", ".join(f"{r[0]}={r[1]}" for r in conn.execute(
+            "SELECT memory_type, COUNT(*) FROM memory_entries GROUP BY 1 ORDER BY 1"))
+        by_origin = ", ".join(f"{r[0]}={r[1]}" for r in conn.execute(
+            "SELECT origin_class, COUNT(*) FROM memory_entries GROUP BY 1 ORDER BY 1"))
+        add("INFO", "contagens", f"{total} registos ({total - sup - exp} ativos · {sup} suplantados ·"
+            f" {exp} expirados) · tipos: {by_type or '—'} · origens: {by_origin or '—'} ·"
+            f" entidades {q1('SELECT COUNT(*) FROM entity_nodes')} ·"
+            f" arestas {q1('SELECT COUNT(*) FROM entity_edges')}")
+
+        if freshness and skill:
+            cfgp = os.path.join(skill, INGEST_CONFIG_NAME)
+            if not os.path.isfile(cfgp):
+                add("INFO", "frescura", "sem ingest.json — nada a comparar")
+            else:
+                try:
+                    cfg = load_ingest_config(cfgp)
+                    fr = freshness_report(conn, cfg, project_root_of(skill))
+                    detail = (f"{len(fr['fresh'])} atuais · {len(fr['stale'])} alterados ·"
+                              f" {len(fr['new'])} por ingerir · {len(fr['removed'])} removidos")
+                    pend = fr["stale"] + fr["new"] + fr["removed"]
+                    if pend:
+                        detail += " (ex.: " + ", ".join(pend[:3]) + ")"
+                    add("OK" if not pend else "WARN", "frescura (material × memória)", detail,
+                        None if not pend else "corre `coala.py ingest` (idempotente)")
+                except CoalaError as exc:
+                    add("WARN", "frescura", exc.what, exc.solution)
+        if skill:
+            man_p = os.path.join(skill, MANIFEST_NAME)
+            local_engine = os.path.join(skill, "scripts", "coala.py")
+            if os.path.isfile(man_p) and os.path.isfile(local_engine):
+                try:
+                    with open(man_p, encoding="utf-8") as fh:
+                        man = json.load(fh)
+                    expected = (man.get("engine") or {}).get("sha256")
+                except (OSError, ValueError):
+                    man, expected = None, None
+                if man is None:
+                    add("WARN", "manifesto", f"{man_p} ilegível", "reinstala com o instalador")
+                else:
+                    cur = file_sha256(local_engine)
+                    add("OK" if expected == cur else "WARN", "motor local",
+                        f"v{engine_version_of(local_engine)} · sha256 {cur[:12]}…"
+                        + ("" if expected == cur else " (difere do manifesto)"),
+                        None if expected == cur else f"reinstala: `{INSTALL_HINT}`")
+    finally:
+        conn.close()
+    if os.path.exists(LEGACY_GLOBAL_DB) and os.path.abspath(path) != os.path.abspath(LEGACY_GLOBAL_DB):
+        add("WARN", "memória global legada", f"{LEGACY_GLOBAL_DB} existe (não é usada por este motor)",
+            "arquiva-a — ver references/migrar.md da coala-agent-skill")
+    return checks
+
+
+# ------------------------------------------------------------- backup/import
+def backup_db(path: str, out: str = None, label: str = "coala"):
+    """Snapshot consistente (API de backup do SQLite) → ficheiro autónomo 0600. Devolve (out, check, n)."""
+    if not os.path.isfile(path):
+        raise CoalaError(f"a base {path} não existe", "nada a copiar — corre `init` primeiro")
+    out = (os.path.abspath(os.path.expanduser(out)) if out
+           else os.path.join(os.path.dirname(path), "backups", f"{label}-{stamp()}.sqlite"))
+    if os.path.exists(out):
+        raise CoalaError(f"o destino {out} já existe", "escolhe outro --out (backups nunca sobrescrevem)")
+    os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
+    src = sqlite3.connect(path)
+    dst = sqlite3.connect(out)
+    try:
+        src.backup(dst)
+        dst.execute("PRAGMA journal_mode=DELETE")   # ficheiro autónomo (sem -wal/-shm)
+    finally:
+        dst.close()
+        src.close()
+    os.chmod(out, 0o600)
+    chk = sqlite3.connect(out)
+    try:
+        res = chk.execute("PRAGMA quick_check").fetchone()[0]
+        n = chk.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0]
+    finally:
+        chk.close()
+    return out, res, n
+
+
+def parse_ids(spec: str) -> set:
+    out = set()
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            out.update(range(min(a, b), max(a, b) + 1))
+        elif part.isdigit():
+            out.add(int(part))
+        else:
+            raise UsageError(f"--ids inválido: {part!r}", "usa ids e intervalos, ex.: --ids 5-20,23")
+    return out
+
+
+def _chunks(seq, n=500):
+    seq = list(seq)
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+def import_entries(dest, backend, src_path: str, key_prefixes=None, source_prefixes=None,
+                   tags=None, ids=None, all_rows=False, with_graph=False, graph_entities=None,
+                   dry_run=False) -> dict:
+    """
+    Copia registos de outra base CoALA preservando tipo, conteúdo, origem, chave,
+    recorded_at, validade, fonte, tags, proveniência e a cadeia de supersessão
+    (fecho transitivo: versões anteriores/posteriores dos selecionados vêm juntas).
+    Idempotente: um registo com o mesmo (tipo, conteúdo, recorded_at, chave) é "já presente".
+    """
+    src = open_ro(src_path)
+    try:
+        if "memory_entries" not in table_names(src):
+            raise CoalaError(f"{src_path} não é uma base CoALA (sem memory_entries)",
+                             "indica a base de origem correta em --from")
+        conds, params = [], []
+        for p in key_prefixes or []:
+            conds.append("substr(COALESCE(supersession_key,''),1,?) = ?")
+            params += [len(p), p]
+        for p in source_prefixes or []:
+            conds.append("substr(COALESCE(source,''),1,?) = ?")
+            params += [len(p), p]
+        for t in tags or []:
+            conds.append("(',' || LOWER(COALESCE(tags,'')) || ',') LIKE ?")
+            params.append(f"%,{t.strip().lower()},%")
+        if all_rows:
+            conds.append("1=1")
+        sel = set()
+        if conds:
+            sel |= {r[0] for r in src.execute(
+                "SELECT id FROM memory_entries WHERE " + " OR ".join(conds), params)}
+        if ids:
+            for chunk in _chunks(ids):
+                q = ",".join("?" * len(chunk))
+                sel |= {r[0] for r in src.execute(f"SELECT id FROM memory_entries WHERE id IN ({q})", chunk)}
+        direct = len(sel)
+        frontier = set(sel)
+        while frontier:                                   # fecho da cadeia de supersessão
+            found = set()
+            for chunk in _chunks(frontier):
+                q = ",".join("?" * len(chunk))
+                found |= {r[0] for r in src.execute(
+                    f"SELECT superseded_by FROM memory_entries WHERE id IN ({q})"
+                    " AND superseded_by IS NOT NULL", chunk)}
+                found |= {r[0] for r in src.execute(
+                    f"SELECT id FROM memory_entries WHERE superseded_by IN ({q})", chunk)}
+            frontier = found - sel
+            sel |= frontier
+        prov = {}
+        if "provenance" in table_names(src):
+            for chunk in _chunks(sel):
+                q = ",".join("?" * len(chunk))
+                for r in src.execute(f"SELECT entry_id, note FROM provenance WHERE entry_id IN ({q})", chunk):
+                    prov[r[0]] = r[1]
+        ts = now_iso()
+        mapping, imported, present = {}, [], 0
+        rows = []
+        for chunk in _chunks(sorted(sel)):
+            q = ",".join("?" * len(chunk))
+            rows += src.execute(f"SELECT * FROM memory_entries WHERE id IN ({q}) ORDER BY id", chunk).fetchall()
+        for r in rows:
+            if r["supersession_key"] is not None:
+                hit = dest.execute(
+                    "SELECT id FROM memory_entries WHERE supersession_key=? AND recorded_at=?"
+                    " AND memory_type=? AND content=? LIMIT 1",
+                    (r["supersession_key"], r["recorded_at"], r["memory_type"], r["content"])).fetchone()
+            else:
+                hit = dest.execute(
+                    "SELECT id FROM memory_entries WHERE supersession_key IS NULL AND recorded_at=?"
+                    " AND memory_type=? AND content=? LIMIT 1",
+                    (r["recorded_at"], r["memory_type"], r["content"])).fetchone()
+            if hit is not None:
+                mapping[r["id"]] = hit[0]
+                present += 1
+                continue
+            if dry_run:
+                imported.append(r["id"])
+                continue
+            cur = dest.execute(
+                "INSERT INTO memory_entries(memory_type, content, origin_class, supersession_key,"
+                " recorded_at, valid_from, valid_until, source, tags) VALUES (?,?,?,?,?,?,?,?,?)",
+                (r["memory_type"], r["content"], r["origin_class"], r["supersession_key"],
+                 r["recorded_at"], r["valid_from"], r["valid_until"], r["source"], r["tags"]))
+            new_id = cur.lastrowid
+            index_content(dest, backend, new_id, r["content"])
+            note = prov.get(r["id"])
+            dest.execute("INSERT OR REPLACE INTO provenance(entry_id, note) VALUES (?,?)",
+                         (new_id, (note + " | " if note else "")
+                          + f"Importado de {os.path.abspath(src_path)}#{r['id']} em {ts}"))
+            mapping[r["id"]] = new_id
+            imported.append(r["id"])
+        relinked = conflicts = 0
+        if not dry_run:
+            for r in rows:
+                sb = r["superseded_by"]
+                if sb is not None and sb in mapping and r["id"] in mapping:
+                    cur = dest.execute("UPDATE memory_entries SET superseded_by=? WHERE id=?"
+                                       " AND superseded_by IS NULL", (mapping[sb], mapping[r["id"]]))
+                    relinked += cur.rowcount
+            keys = {r["supersession_key"] for r in rows if r["supersession_key"]}
+            for k in sorted(keys):                         # invariante: ≤ 1 versão ativa por chave
+                act = dest.execute("SELECT id FROM memory_entries WHERE supersession_key=? AND"
+                                   " superseded_by IS NULL ORDER BY recorded_at, id", (k,)).fetchall()
+                for old in act[:-1]:
+                    if supersede_entry(dest, old[0], act[-1][0], ts):
+                        conflicts += 1
+        ent_new = edge_new = 0
+        if with_graph and not dry_run and "entity_nodes" in table_names(src):
+            wanted = {n.strip() for n in (graph_entities or []) if n.strip()}
+            nodes = {r["id"]: (r["name"], r["kind"]) for r in src.execute("SELECT id, name, kind FROM entity_nodes")}
+            keep = {i: v for i, v in nodes.items() if not wanted or v[0] in wanted}
+            for name, kind in keep.values():
+                if dest.execute("SELECT 1 FROM entity_nodes WHERE name=?", (name,)).fetchone() is None:
+                    dest.execute("INSERT INTO entity_nodes(name, kind) VALUES (?,?)", (name, kind))
+                    ent_new += 1
+            for e in src.execute("SELECT src, dst, rel FROM entity_edges"):
+                if e["src"] in keep and e["dst"] in keep:
+                    a, b = ensure_entities(dest, [keep[e["src"]][0], keep[e["dst"]][0]])
+                    edge_new += 1 if link_entities(dest, a, b, e["rel"]) else 0
+        if not dry_run:
+            dest.commit()
+        return {"from": os.path.abspath(src_path), "selected": len(sel), "selected_direct": direct,
+                "chain_added": len(sel) - direct, "imported": len(imported), "already_present": present,
+                "relinked": relinked, "conflicts_resolved": conflicts,
+                "entities_new": ent_new, "edges_new": edge_new, "dry_run": dry_run}
+    finally:
+        src.close()
+
+
 # ----------------------------------------------------------------------- comandos
 def cmd_init(args) -> int:
-    conn, path, backend = connect(args.db)
+    path, how, skill = resolve_db(args.db)
+    conn, path, backend = connect_path(path)
     conn.commit()
     wal = conn.execute("PRAGMA journal_mode").fetchone()[0]
-    emit(f"OK: esquema CoALA pronto em {path}\n"
-         f"  modo journal={wal} · backend vetorial={backend} · FTS5 disponível")
+    uv = conn.execute("PRAGMA user_version").fetchone()[0]
+    emit(f"OK: esquema CoALA v{uv} pronto em {path} ({how})\n"
+         f"  modo journal={wal} · backend vetorial={backend} · FTS5 disponível · motor v{ENGINE_VERSION}")
     conn.close()
+    return 0
+
+
+def cmd_where(args) -> int:
+    path, how, skill = resolve_db(args.db)
+    root = project_root_of(skill) if skill else None
+    exists = os.path.isfile(path)
+    payload = {"db": path, "resolved_by": how, "skill": skill, "project_root": root,
+               "exists": exists, "engine": os.path.abspath(__file__), "engine_version": ENGINE_VERSION}
+    if args.json:
+        emit(json.dumps(payload, ensure_ascii=False))
+    else:
+        lines = [f"Base: {path}" + ("" if exists else " (ainda não criada — corre `init`)"),
+                 f"  resolvida por: {how}"]
+        if skill:
+            lines.append(f"  skill local: {skill}")
+            lines.append(f"  projeto: {root}")
+        lines.append(f"  motor: {os.path.abspath(__file__)} (v{ENGINE_VERSION})")
+        emit("\n".join(lines))
     return 0
 
 
@@ -658,7 +1607,9 @@ def cmd_add(args) -> int:
 def cmd_search(args) -> int:
     conn, path, backend = connect(args.db)
     tags = [t for t in (args.tags or "").split(",") if t.strip()]
-    where, params = build_filter(args.type, tags, args.include_superseded, args.include_expired)
+    any_tags = [t for t in (getattr(args, "any_tags", None) or "").split(",") if t.strip()]
+    where, params = build_filter(args.type, tags, args.include_superseded, args.include_expired,
+                                 any_tags=any_tags)
     w_fts = args.w_fts if args.w_fts is not None else float(os.environ.get(W_FTS_ENV, "1.0"))
     w_vec = args.w_vec if args.w_vec is not None else float(os.environ.get(W_VEC_ENV, "1.0"))
     fused = hybrid_search(conn, args.query, where, params, limit=args.limit,
@@ -707,7 +1658,9 @@ def cmd_search(args) -> int:
 def cmd_recall(args) -> int:
     conn, path, backend = connect(args.db)
     tags = [t for t in (args.tags or "").split(",") if t.strip()]
-    where, params = build_filter(args.type, tags, args.include_superseded, args.include_expired)
+    any_tags = [t for t in (getattr(args, "any_tags", None) or "").split(",") if t.strip()]
+    where, params = build_filter(args.type, tags, args.include_superseded, args.include_expired,
+                                 any_tags=any_tags)
     budget = max(1, args.budget)
 
     if args.query:
@@ -861,6 +1814,8 @@ def cmd_stats(args) -> int:
     chunks_n = conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
     ents = conn.execute("SELECT COUNT(*) AS n FROM entity_nodes").fetchone()["n"]
     edges = conn.execute("SELECT COUNT(*) AS n FROM entity_edges").fetchone()["n"]
+    sources = conn.execute("SELECT COUNT(*) AS n FROM ingest_sources WHERE segments > 0").fetchone()["n"]
+    schema_v = conn.execute("PRAGMA user_version").fetchone()[0]
     size = 0
     for suffix in ("", "-wal", "-shm"):
         try:
@@ -870,10 +1825,11 @@ def cmd_stats(args) -> int:
     conn.close()
     data = {
         "db": path, "size_bytes": size, "backend_vector": backend,
+        "schema_version": schema_v, "engine_version": ENGINE_VERSION,
         "entries": {"total": total, "active": active, "superseded": superseded,
                     "expired": expired},
         "by_type": by_type, "by_origin": by_origin,
-        "chunks": chunks_n, "entities": ents, "edges": edges,
+        "chunks": chunks_n, "entities": ents, "edges": edges, "ingested_files": sources,
     }
     if args.json:
         emit(json.dumps(data, ensure_ascii=False))
@@ -881,14 +1837,24 @@ def cmd_stats(args) -> int:
         human = f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / (1024 * 1024):.2f} MB"
         lines = [
             f"Base de dados: {path} ({human}, WAL ativo)",
-            f"Backend vetorial: {backend}",
+            f"Esquema v{schema_v} · motor v{ENGINE_VERSION} · backend vetorial: {backend}",
             f"Registos: {total} total · {active} ativos · {superseded} superados · {expired} expirados",
             "  por tipo:    " + ("  ".join(f"{k}={v}" for k, v in sorted(by_type.items())) or "—"),
             "  por origem:  " + ("  ".join(f"{k}={v}" for k, v in sorted(by_origin.items())) or "—"),
-            f"Chunks indexados: {chunks_n} · entidades: {ents} · arestas: {edges}",
+            f"Chunks indexados: {chunks_n} · entidades: {ents} · arestas: {edges}"
+            f" · ficheiros ingeridos: {sources}",
         ]
         emit("\n".join(lines))
     return 0
+
+
+def _write_text_atomic(path: str, text: str, mode: int = 0o644) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
 
 
 def cmd_export(args) -> int:
@@ -901,7 +1867,19 @@ def cmd_export(args) -> int:
         " FROM entity_edges e JOIN entity_nodes s ON s.id=e.src"
         " JOIN entity_nodes d ON d.id=e.dst").fetchall()
 
-    if args.format == "json":
+    if args.format == "jsonl":
+        # dump CANÓNICO: determinístico (sem carimbo de geração), um objeto por linha — p/ diff git
+        lines = [json.dumps({
+            "id": r["id"], "type": r["memory_type"], "origin": r["origin_class"],
+            "key": r["supersession_key"], "superseded_by": r["superseded_by"],
+            "recorded_at": r["recorded_at"], "valid_from": r["valid_from"],
+            "valid_until": r["valid_until"], "source": r["source"], "tags": r["tags"],
+            "content": redact(r["content"]), "provenance": redact(prov.get(r["id"]) or ""),
+        }, ensure_ascii=False, sort_keys=True) for r in entries]
+        lines += [json.dumps({"edge": [e["src"], e["rel"], e["dst"]]}, ensure_ascii=False)
+                  for e in sorted(edges, key=lambda e: (e["src"], e["rel"], e["dst"]))]
+        text = "\n".join(lines) + ("\n" if lines else "")
+    elif args.format == "json":
         payload = {
             "db": path, "generated_at": now_iso(), "backend_vector": backend,
             "entries": [{
@@ -914,7 +1892,7 @@ def cmd_export(args) -> int:
             } for r in entries],
             "edges": [dict(e) for e in edges],
         }
-        emit(json.dumps(payload, ensure_ascii=False))
+        text = json.dumps(payload, ensure_ascii=False)
     else:
         groups = {"episodic": "Memória Episódica", "semantic": "Memória Semântica",
                   "procedural": "Memória Procedimental"}
@@ -945,12 +1923,214 @@ def cmd_export(args) -> int:
             lines.append("## Grafo de entidades")
             for e in edges:
                 lines.append(f"- {e['src']} --{e['rel']}--> {e['dst']}")
-        emit("\n".join(lines))
+        text = "\n".join(lines)
     conn.close()
+    if args.out:
+        out = os.path.abspath(os.path.expanduser(args.out))
+        _write_text_atomic(out, redact(text))
+        emit(f"OK: {len(entries)} registos exportados ({args.format}) para {out}")
+    else:
+        emit(text)
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    path, how, skill = resolve_db(args.db)
+    checks = doctor_report(path, how, skill, deep=args.deep, freshness=not args.no_freshness)
+    fails = sum(1 for c in checks if c["level"] == "FAIL")
+    warns = sum(1 for c in checks if c["level"] == "WARN")
+    if args.json:
+        emit(json.dumps({"db": path, "resolved_by": how, "skill": skill, "ok": fails == 0,
+                         "fails": fails, "warns": warns, "checks": checks}, ensure_ascii=False))
+    else:
+        lines = [f"coala doctor — {path}"]
+        for c in checks:
+            line = f"  {c['level']:<5} {c['check']}: {c['detail']}"
+            if c["solution"] and c["level"] in ("FAIL", "WARN"):
+                line += f"\n        → {c['solution']}"
+            lines.append(line)
+        lines.append(f"RESULTADO: {'SAUDÁVEL' if fails == 0 else 'COM FALHAS'} · {fails} falha(s) · {warns} aviso(s)")
+        emit("\n".join(lines))
+    if fails:
+        raise CoalaError(f"o doctor encontrou {fails} falha(s)", "segue a Solução de cada linha FAIL acima")
+    return 0
+
+
+def cmd_backup(args) -> int:
+    path, how, skill = resolve_db(args.db)
+    out, res, n = backup_db(path, args.out)
+    if args.json:
+        emit(json.dumps({"ok": res == "ok", "backup": out, "entries": n, "check": res}, ensure_ascii=False))
+    else:
+        emit(f"OK: backup consistente em {out} ({n} registos · quick_check={res} · 0600)")
+    if res != "ok":
+        raise CoalaError(f"o backup {out} não passou o quick_check ({res})", "repete o backup e corre `doctor --deep`")
+    return 0
+
+
+def cmd_restore(args) -> int:
+    path, how, skill = resolve_db(args.db)
+    src_path = os.path.abspath(os.path.expanduser(args.from_db))
+    if os.path.abspath(src_path) == os.path.abspath(path):
+        raise UsageError("--from aponta para a própria base", "indica um ficheiro de backup diferente")
+    src = open_ro(src_path)
+    try:
+        res = src.execute("PRAGMA quick_check").fetchone()[0]
+        if "memory_entries" not in table_names(src) or res != "ok":
+            raise CoalaError(f"{src_path} não é uma base CoALA íntegra (quick_check={res})",
+                             "escolhe outro backup (lista em memory/backups/)")
+        n_src = src.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0]
+    finally:
+        src.close()
+    if not args.yes:
+        raise UsageError(f"restore substitui {path} pelo conteúdo de {src_path} ({n_src} registos)",
+                         "repete com --yes (antes é feito backup automático da base atual)")
+    pre = None
+    if os.path.isfile(path):
+        pre, _, _ = backup_db(path, label="coala-pre-restore")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    src = sqlite3.connect(ro_uri(src_path), uri=True)
+    dst = sqlite3.connect(path)
+    try:
+        src.backup(dst)
+        dst.execute("PRAGMA journal_mode=WAL")
+    finally:
+        dst.close()
+        src.close()
+    conn, path, backend = connect_path(path)
+    n = conn.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0]
+    conn.close()
+    if args.json:
+        emit(json.dumps({"ok": True, "db": path, "from": src_path, "entries": n,
+                         "pre_restore_backup": pre}, ensure_ascii=False))
+    else:
+        emit(f"OK: {path} restaurada a partir de {src_path} ({n} registos)"
+             + (f"\n  a base anterior ficou em {pre}" if pre else ""))
+    return 0
+
+
+def cmd_import(args) -> int:
+    key_prefixes = args.key_prefix or []
+    source_prefixes = args.source_prefix or []
+    tags = [t for t in (args.tags or "").split(",") if t.strip()]
+    ids = parse_ids(args.ids) if args.ids else set()
+    if not (key_prefixes or source_prefixes or tags or ids or args.all):
+        raise UsageError("import sem seletor", "usa --key-prefix, --source-prefix, --tags, --ids ou --all")
+    path, how, skill = resolve_db(args.db)
+    src_path = os.path.abspath(os.path.expanduser(args.from_db))
+    if src_path == os.path.abspath(path):
+        raise UsageError("--from é a própria base de destino", "indica a base de origem")
+    if args.dry_run:
+        if os.path.isfile(path):
+            dest, backend = open_ro(path), None
+        else:
+            dest, backend = sqlite3.connect(":memory:"), None
+            dest.row_factory = sqlite3.Row
+            init_schema(dest)
+    else:
+        dest, path, backend = connect_path(path)
+    try:
+        res = import_entries(dest, backend, src_path, key_prefixes, source_prefixes, tags, ids,
+                             args.all, args.with_graph,
+                             [n for n in (args.graph_entities or "").split(",") if n.strip()],
+                             args.dry_run)
+    finally:
+        dest.close()
+    res["db"] = path
+    if args.json:
+        emit(json.dumps(res, ensure_ascii=False))
+    else:
+        emit(f"{'DRY-RUN: ' if args.dry_run else 'OK: '}import de {res['from']} → {path}\n"
+             f"  selecionados={res['selected']} (diretos={res['selected_direct']} + cadeia={res['chain_added']})"
+             f" · importados={res['imported']} · já presentes={res['already_present']}\n"
+             f"  cadeias religadas={res['relinked']} · conflitos de chave resolvidos={res['conflicts_resolved']}"
+             f" · entidades novas={res['entities_new']} · arestas novas={res['edges_new']}")
+    return 0
+
+
+def cmd_ingest(args) -> int:
+    path, how, skill = resolve_db(args.db)
+    if args.config:
+        cfg_path = os.path.abspath(os.path.expanduser(args.config))
+    elif skill:
+        cfg_path = os.path.join(skill, INGEST_CONFIG_NAME)
+    else:
+        cfg_path = None
+    if not cfg_path or not os.path.isfile(cfg_path):
+        raise CoalaError(f"sem configuração de ingestão ({cfg_path or 'skill local desconhecida'})",
+                         "cria ingest.json na skill local (o instalador gera um predefinido) ou passa --config")
+    cfg = load_ingest_config(cfg_path)
+    if args.root:
+        root = os.path.abspath(os.path.expanduser(args.root))
+    elif skill:
+        root = project_root_of(skill)
+    elif os.path.basename(os.path.dirname(cfg_path)).endswith(SKILL_SUFFIX):
+        root = project_root_of(os.path.dirname(cfg_path))
+    else:
+        root = os.getcwd()
+    only = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
+    if args.dry_run:
+        if os.path.isfile(path):
+            conn, backend = open_ro(path), None
+        else:
+            conn, backend = sqlite3.connect(":memory:"), None
+            conn.row_factory = sqlite3.Row
+            init_schema(conn)
+    else:
+        conn, path, backend = connect_path(path)
+    try:
+        rep = run_ingest(conn, backend, cfg, root, only=only, pdf_pages=args.pdf_pages,
+                         dry_run=args.dry_run, verbose=args.verbose)
+    finally:
+        conn.close()
+    rep["db"] = path
+    rep["config"] = cfg_path
+    if args.json:
+        emit(json.dumps(rep, ensure_ascii=False))
+    else:
+        tag = "  (dry-run)" if args.dry_run else ""
+        lines = [f"Ingestão de {root} → {path}{tag}", f"  config: {cfg_path}"]
+        for name, s in rep["rules"].items():
+            lines.append(f"  {name:22s} ficheiros={s['files']:4d} segmentos={s['segments']:5d}"
+                         f" novos={s['new']:5d} iguais={s['same']:5d} atualizados={s['updated']:4d}"
+                         f" expirados={s['expired']:4d}" + (f" ignorados={s['skipped']}" if s["skipped"] else ""))
+        lines += rep["details"]
+        for r in rep["removed"]:
+            lines.append(f"  removido: {r['path']} ({r['expired']} registos expirados)")
+        if not args.dry_run:
+            lines.append(f"  grafo: entidades novas={rep['graph']['entities_new']}"
+                         f" arestas novas={rep['graph']['edges_new']}")
+        t = rep["totals"]
+        lines.append(f"TOTAL novos={t['new']} iguais={t['same']} atualizados={t['updated']}"
+                     f" expirados={t['expired']}" + tag
+                     + ("  → NO-OP (nada mudou)" if not args.dry_run and t['new'] + t['updated'] + t['expired'] == 0 else ""))
+        for w in rep["warnings"]:
+            lines.append(f"  aviso: {w}")
+        emit("\n".join(lines))
     return 0
 
 
 # --------------------------------------------------------------------- selftest
+def _tiny_pdf(text: str) -> bytes:
+    """PDF mínimo válido (1 página, Helvetica) para testar o modo `pdf` sem dependências."""
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 5 0 R >> >> >>"]
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("latin-1")
+    objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % off for off in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return out
+
+
 def run_selftest() -> int:
     tmp = tempfile.mkdtemp(prefix="coala-selftest-")
     fake_db = os.path.join(tmp, "coala.sqlite")
@@ -963,7 +2143,24 @@ def run_selftest() -> int:
         estado = "PASS" if cond else "FAIL"
         print(f"  [{estado}] {name}" + (f" — {detail}" if detail and not cond else ""))
 
-    print(f"— coala selftest (DB temporário: {fake_db}; o DB real NUNCA é tocado)")
+    class _Args:
+        pass
+
+    def run_cmd(func, **kw):
+        a = _Args()
+        a.db, a.json = kw.pop("db", fake_db), kw.pop("json", False)
+        for k, v in kw.items():
+            setattr(a, k, v)
+        buf = io.StringIO()
+        old = sys.stdout
+        sys.stdout = buf
+        try:
+            code = func(a)
+        finally:
+            sys.stdout = old
+        return code, buf.getvalue()
+
+    print(f"— coala selftest v{ENGINE_VERSION} (DB temporário: {fake_db}; nenhuma base real é tocada)")
     try:
         conn, path, backend = connect(fake_db)
 
@@ -1022,7 +2219,6 @@ def run_selftest() -> int:
 
         # 9. busca vetorial isola o ranking (sem depender do FTS)
         va = embed_text("a api de pagamentos usa a porta")
-        vb = embed_text("deploy do worker de cache")
         sa = cosine(va, embed_text("A API de pagamentos usa a porta 8080."))
         sb = cosine(va, embed_text("deploy do worker de cache"))
         check("09 busca vetorial ordena por semelhança de cosseno", sa > sb > 0,
@@ -1074,38 +2270,247 @@ def run_selftest() -> int:
         check("15 redação mascara segredos (sk-/whsec_/cfut_)",
               leak_free and masked.count("[REDACTADO]") == 3, masked[:80])
 
-        # 16. redação aplicada na SAÍDA real dos comandos (export md/json + recall)
+        # 16. redação aplicada na SAÍDA real dos comandos (export md/json/jsonl + recall)
         conn.commit()  # o export/recall abrem outra ligação: os dados têm de estar gravados
-        class _Args:
-            pass
-        buf_out, buf_err = io.StringIO(), io.StringIO()
-        old_out, old_err = sys.stdout, sys.stderr
-        sys.stdout, sys.stderr = buf_out, buf_err
-        try:
-            a = _Args()
-            a.db, a.format = fake_db, "md"
-            cmd_export(a)
-            a = _Args()
-            a.db, a.format = fake_db, "json"
-            cmd_export(a)
-            a = _Args()
-            (a.db, a.query, a.type, a.tags, a.budget, a.top,
-             a.include_superseded, a.include_expired, a.json) = (
-                fake_db, "chave stripe webhook", None, None, 2000, 20, True, True, False)
-            cmd_recall(a)
-        finally:
-            sys.stdout, sys.stderr = old_out, old_err
-        saida = buf_out.getvalue()
+        saida = run_cmd(cmd_export, format="md", out=None)[1]
+        saida += run_cmd(cmd_export, format="json", out=None)[1]
+        saida += run_cmd(cmd_export, format="jsonl", out=None)[1]
+        saida += run_cmd(cmd_recall, query="chave stripe webhook", type=None, tags=None, budget=2000,
+                         top=20, include_superseded=True, include_expired=True)[1]
         secretos = ("sk-teste1234567890abcd", "whsec_abcdef123456", "cfut_zzzzzzzzzzzz")
-        check("16 export+recall nunca imprimem segredos (md+json)",
+        check("16 export(md/json/jsonl)+recall nunca imprimem segredos",
               all(s not in saida for s in secretos) and "[REDACTADO]" in saida,
               f"vazamento: {[s for s in secretos if s in saida]}")
+
+        # 17. esquema v2: meta + ingest_sources + user_version
+        uv = conn.execute("PRAGMA user_version").fetchone()[0]
+        t2 = table_names(conn)
+        check("17 esquema v2 (coala_meta, ingest_sources, user_version)",
+              uv == SCHEMA_VERSION and {"coala_meta", "ingest_sources"} <= t2, f"uv={uv}")
+        created = conn.execute("SELECT value FROM coala_meta WHERE key='created_at'").fetchone()[0]
+        init_schema(conn)
+        check("18 migração de esquema é idempotente (meta estável)",
+              conn.execute("SELECT value FROM coala_meta WHERE key='created_at'").fetchone()[0] == created)
+
+        # 19–22. resolução da base LOCAL (sem memória global)
+        proj = os.path.join(tmp, "proj")
+        skill = os.path.join(proj, ".agents", "demo" + SKILL_SUFFIX)
+        os.makedirs(os.path.join(skill, "scripts"))
+        os.makedirs(os.path.join(proj, "src", "deep"))
+        with open(os.path.join(skill, MANIFEST_NAME), "w", encoding="utf-8") as fh:
+            json.dump({"skill": os.path.basename(skill)}, fh)
+        p1, h1, _ = resolve_db("/x/y.sqlite", env={DB_ENV: "/z.sqlite"})
+        p2, h2, _ = resolve_db(None, env={DB_ENV: "/z.sqlite"})
+        check("19 precedência --db > COALA_DB", p1 == "/x/y.sqlite" and p2 == "/z.sqlite" and "COALA_DB" in h2)
+        p3, h3, sk3 = resolve_db(None, env={}, engine_file=os.path.join(skill, "scripts", "coala.py"))
+        check("20 motor vendorizado usa a memória da sua skill",
+              p3 == os.path.join(skill, "memory", "coala.sqlite") and sk3 == skill, p3)
+        p4, h4, sk4 = resolve_db(None, cwd=os.path.join(proj, "src", "deep"), env={},
+                                 engine_file=os.path.join(tmp, "coala.py"))
+        check("21 descoberta sobe a partir do diretório atual", sk4 == skill and "descoberta" in h4, p4)
+        try:
+            resolve_db(None, cwd=tmp, env={}, engine_file=os.path.join(tmp, "coala.py"))
+            sem_global = False
+        except DependencyError as exc:
+            sem_global = "Solução" in exc.render() and exc.exit_code == 3
+        check("22 sem instalação → erro exit 3 (nunca base global)", sem_global)
+        other = os.path.join(proj, ".agents", "outro" + SKILL_SUFFIX)
+        os.makedirs(other)
+        with open(os.path.join(other, MANIFEST_NAME), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        try:
+            find_project_skill(proj)
+            ambig = False
+        except UsageError:
+            ambig = True
+        check("23 duas memórias no mesmo .agents → erro de ambiguidade", ambig)
+        shutil.rmtree(other)
+
+        # 24–25. motor vendorizado real (subprocesso, sem COALA_DB)
+        vend = os.path.join(skill, "scripts", "coala.py")
+        shutil.copy2(os.path.abspath(__file__), vend)
+        env2 = {k: v for k, v in os.environ.items() if k != DB_ENV}
+        out = subprocess.run([sys.executable, vend, "--json", "where"], capture_output=True,
+                             text=True, env=env2, cwd=tmp, timeout=60)
+        w = json.loads(out.stdout or "{}")
+        check("24 `where` do motor vendorizado aponta para memory/ da skill",
+              out.returncode == 0 and w.get("db") == os.path.join(skill, "memory", "coala.sqlite"),
+              out.stderr[-200:])
+        plain = os.path.join(tmp, "plain")
+        os.makedirs(plain)
+        shutil.copy2(os.path.abspath(__file__), os.path.join(plain, "coala.py"))
+        out = subprocess.run([sys.executable, os.path.join(plain, "coala.py"), "stats"],
+                             capture_output=True, text=True, env=env2, cwd=plain, timeout=60)
+        check("25 CLI sem memória local → exit 3 com Erro/Solução",
+              out.returncode == 3 and "Erro:" in out.stderr and "Solução:" in out.stderr,
+              f"rc={out.returncode} {out.stderr[-160:]}")
+
+        # 26–27. backup/restore
+        conn.commit()
+        bk, res_bk, n_bk = backup_db(fake_db)
+        n_now = conn.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0]
+        check("26 backup consistente (0600, quick_check ok, mesma contagem)",
+              res_bk == "ok" and n_bk == n_now and _mode(bk) == 0o600, f"{res_bk} {n_bk}/{n_now}")
+        insert_entry(conn, backend, "episodic", "registo depois do backup", "agent")
+        conn.commit()
+        try:
+            run_cmd(cmd_restore, from_db=bk, yes=False)
+            guarded = False
+        except UsageError:
+            guarded = True
+        run_cmd(cmd_restore, from_db=bk, yes=True)
+        conn.close()
+        conn, path, backend = connect(fake_db)
+        n_after = conn.execute("SELECT COUNT(*) FROM memory_entries").fetchone()[0]
+        pre = [f for f in os.listdir(os.path.dirname(bk)) if f.startswith("coala-pre-restore")]
+        check("27 restore exige --yes, repõe o backup e guarda a base anterior",
+              guarded and n_after == n_bk and len(pre) == 1, f"{n_after}/{n_bk} pre={pre}")
+
+        # 28–30. import com cadeia de supersessão, idempotência e invariante por chave
+        dest_db = os.path.join(tmp, "dest.sqlite")
+        dconn, _, dbackend = connect_path(dest_db)
+        r1 = import_entries(dconn, dbackend, fake_db, key_prefixes=["api-porta"])
+        rows = dconn.execute("SELECT * FROM memory_entries WHERE supersession_key='api-porta'"
+                             " ORDER BY recorded_at, id").fetchall()
+        src_rows = conn.execute("SELECT * FROM memory_entries WHERE supersession_key='api-porta'"
+                                " ORDER BY recorded_at, id").fetchall()
+        chain_ok = (len(rows) == 2 and rows[0]["superseded_by"] == rows[1]["id"]
+                    and rows[1]["superseded_by"] is None
+                    and [r["recorded_at"] for r in rows] == [r["recorded_at"] for r in src_rows])
+        pnote = dconn.execute("SELECT note FROM provenance WHERE entry_id=?", (rows[1]["id"],)).fetchone()[0]
+        check("28 import preserva cadeia, recorded_at e proveniência",
+              r1["imported"] == 2 and chain_ok and "Importado de" in pnote, str(r1))
+        r2 = import_entries(dconn, dbackend, fake_db, key_prefixes=["api-porta"])
+        check("29 import é idempotente (2.ª vez = 0 importados)",
+              r2["imported"] == 0 and r2["already_present"] == 2, str(r2))
+        insert_entry(dconn, dbackend, "semantic", "A API passou para a porta 9090.", "owner", key="k-conf")
+        dconn.commit()
+        insert_entry(conn, backend, "semantic", "Versão antiga do facto k-conf.", "owner", key="k-conf")
+        conn.execute("UPDATE memory_entries SET recorded_at='2000-01-01T00:00:00+00:00'"
+                     " WHERE supersession_key='k-conf'")
+        conn.commit()
+        r3 = import_entries(dconn, dbackend, fake_db, key_prefixes=["k-conf"])
+        act = dconn.execute("SELECT content FROM memory_entries WHERE supersession_key='k-conf'"
+                            " AND superseded_by IS NULL").fetchall()
+        check("30 import mantém ≤1 versão ativa por chave (a mais recente ganha)",
+              len(act) == 1 and "9090" in act[0][0] and r3["conflicts_resolved"] == 1, str(r3))
+        dconn.close()
+
+        # 31–37. ingestão guiada por ingest.json
+        (proj_root, skill_dir) = (proj, skill)
+        os.makedirs(os.path.join(proj_root, "docs", "sub"))
+        with open(os.path.join(proj_root, "README.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Projeto demo\n\nIntrodução ao projeto demo.\n\n## Arquitetura\n\nUsa SQLite local.\n")
+        with open(os.path.join(proj_root, "docs", "sub", "guia.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Guia\n\nPasso um.\n\n## Detalhe\n\nPasso dois.\n")
+        with open(os.path.join(proj_root, "run.sh"), "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\necho ok\n")
+        cfg = {"key_prefix": "proj", "path_prefix": "demo",
+               "rules": [{"name": "readme", "include": ["README.md"], "mode": "markdown",
+                          "type": "semantic", "origin": "agent", "tags": "docs,readme"},
+                         {"name": "docs", "include": ["docs/**/*.md"], "mode": "markdown",
+                          "type": "semantic", "origin": "agent", "tags": "docs,{dir},{stem}"},
+                         {"name": "script", "include": ["*.sh"], "mode": "whole",
+                          "type": "procedural", "origin": "agent", "tags": "script"}],
+               "graph": {"entities": [{"name": "demo", "kind": "projeto"}],
+                         "edges": [["demo", "usa", "SQLite"]]}}
+        pdf_ok = bool(shutil.which("pdftotext"))
+        if pdf_ok:
+            with open(os.path.join(proj_root, "docs", "artigo.pdf"), "wb") as fh:
+                fh.write(_tiny_pdf("Hello CoALA memory"))
+            cfg["rules"].append({"name": "pdfs", "include": ["docs/**/*.pdf"], "mode": "pdf",
+                                 "type": "semantic", "origin": "untrusted", "tags": "pdf,doc:{stem}"})
+        cfg_path = os.path.join(skill_dir, INGEST_CONFIG_NAME)
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        idb = os.path.join(skill_dir, "memory", "coala.sqlite")
+        iconn, _, ibackend = connect_path(idb)
+        loaded = load_ingest_config(cfg_path)
+        rep1 = run_ingest(iconn, ibackend, loaded, proj_root)
+        keys = {r[0] for r in iconn.execute("SELECT supersession_key FROM memory_entries")}
+        whole = iconn.execute("SELECT tags, memory_type FROM memory_entries WHERE supersession_key='proj/demo/run.sh'").fetchone()
+        guia = iconn.execute("SELECT tags FROM memory_entries WHERE supersession_key='proj/demo/docs/sub/guia.md#000'").fetchone()
+        check("31 ingest cria segmentos com chaves estáveis e tags {dir}/{stem}",
+              rep1["totals"]["new"] >= 5 and "proj/demo/README.md#000" in keys and whole is not None
+              and whole[1] == "procedural" and guia is not None and "sub" in guia[0] and "guia" in guia[0],
+              str(rep1["totals"]))
+        if pdf_ok:
+            prow = iconn.execute("SELECT content, origin_class, tags FROM memory_entries"
+                                 " WHERE supersession_key='proj/demo/docs/artigo.pdf#0000'").fetchone()
+            check("32 modo pdf (pdftotext) marca página e origem untrusted",
+                  prow is not None and "pág. 1" in prow[0] and "Hello" in prow[0]
+                  and prow[1] == "untrusted" and "doc:artigo" in prow[2], str(prow and prow[0][:60]))
+        else:
+            segs = segment_file(os.path.join(proj_root, "README.md"), "demo/x.pdf",
+                                {"name": "pdfs", "mode": "pdf"}, warn=rep1["warnings"].append)
+            check("32 sem pdftotext a regra pdf é ignorada com aviso (degradação graciosa)",
+                  segs is None and any("pdftotext" in w for w in rep1["warnings"]))
+        rep2 = run_ingest(iconn, ibackend, loaded, proj_root)
+        check("33 re-ingestão sem mudanças é NO-OP",
+              rep2["totals"]["new"] == 0 and rep2["totals"]["updated"] == 0
+              and rep2["totals"]["expired"] == 0 and rep2["totals"]["same"] == rep1["totals"]["new"],
+              str(rep2["totals"]))
+        with open(os.path.join(proj_root, "README.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Projeto demo\n\nIntrodução ao projeto demo (revista).\n")
+        rep3 = run_ingest(iconn, ibackend, loaded, proj_root)
+        old_ver = iconn.execute("SELECT superseded_by FROM memory_entries WHERE supersession_key="
+                                "'proj/demo/README.md#000' ORDER BY id LIMIT 1").fetchone()[0]
+        check("34 ficheiro alterado → supersessão; segmentos que sumiram → expiram",
+              rep3["totals"]["updated"] == 1 and rep3["totals"]["expired"] == 1 and old_ver is not None,
+              str(rep3["totals"]))
+        os.remove(os.path.join(proj_root, "run.sh"))
+        rep4 = run_ingest(iconn, ibackend, loaded, proj_root)
+        gone = iconn.execute("SELECT valid_until, superseded_by FROM memory_entries"
+                             " WHERE supersession_key='proj/demo/run.sh'").fetchone()
+        check("35 ficheiro removido → registos expiram (nunca apagados)",
+              len(rep4["removed"]) == 1 and gone is not None and gone[0] is not None and gone[1] is None,
+              str(rep4["removed"]))
+        g = iconn.execute("SELECT COUNT(*) FROM entity_edges e JOIN entity_nodes s ON s.id=e.src"
+                          " WHERE s.name='demo'").fetchone()[0]
+        check("36 grafo declarado no ingest.json é aplicado de forma idempotente", g == 1)
+        loaded["rules"][1]["origin"] = "owner"            # mudar só a proveniência de uma regra
+        rep5 = run_ingest(iconn, ibackend, loaded, proj_root)
+        orig = iconn.execute("SELECT origin_class FROM memory_entries WHERE supersession_key="
+                             "'proj/demo/docs/sub/guia.md#000' AND superseded_by IS NULL").fetchone()[0]
+        check("37 mudar origem/tags de uma regra gera nova versão (supersessão), não reescrita",
+              rep5["totals"]["updated"] == 2 and rep5["totals"]["new"] == 0 and orig == "owner",
+              str(rep5["totals"]))
+        iconn.close()
+        _, out1 = run_cmd(cmd_export, db=idb, format="jsonl", out=None)
+        _, out2 = run_cmd(cmd_export, db=idb, format="jsonl", out=None)
+        check("38 export jsonl canónico é determinístico", out1 == out2 and out1.count("\n") >= 5)
+
+        # 38–39. doctor
+        code, dout = run_cmd(cmd_doctor, db=idb, deep=True, no_freshness=False)
+        dj = json.loads(run_cmd(cmd_doctor, db=idb, json=True, deep=False, no_freshness=False)[1])
+        check("39 doctor numa base saudável não tem FAIL e mede a frescura",
+              code == 0 and dj["fails"] == 0 and any(c["check"].startswith("frescura") for c in dj["checks"]),
+              str([c for c in dj["checks"] if c["level"] == "FAIL"]))
+        bad = sqlite3.connect(idb)
+        bad.execute("INSERT INTO memory_entries(memory_type, content, origin_class, supersession_key,"
+                    " recorded_at) VALUES ('semantic','dup','agent','proj/demo/README.md#000', ?)", (now_iso(),))
+        bad.commit()
+        bad.close()
+        try:
+            run_cmd(cmd_doctor, db=idb, deep=False, no_freshness=True)
+            caught = False
+        except CoalaError:
+            caught = True
+        check("40 doctor deteta >1 versão ativa por chave (FAIL, exit 1)", caught)
+
+        # 41. filtros de tags: --tags (AND) vs --any-tags (OR)
+        w_and, p_and = build_filter(tags=["api", "cache"])
+        w_or, p_or = build_filter(any_tags=["api", "cache"])
+        n_and = conn.execute("SELECT COUNT(*) FROM memory_entries e WHERE 1=1" + w_and, p_and).fetchone()[0]
+        n_or = conn.execute("SELECT COUNT(*) FROM memory_entries e WHERE 1=1" + w_or, p_or).fetchone()[0]
+        check("41 --tags exige todas (AND) e --any-tags basta uma (OR)", n_and == 0 and n_or >= 2,
+              f"and={n_and} or={n_or}")
 
         conn.commit()
         conn.close()
 
-        # 17. isolamento: o DB temporário existe e a limpeza remove tudo
-        check("17 DB temporário isolado do DB real", os.path.exists(fake_db))
+        # 42. isolamento: o DB temporário existe e a limpeza remove tudo
+        check("42 DB temporário isolado de qualquer base real", os.path.exists(fake_db))
     except Exception as exc:  # pragma: no cover - rede de segurança do selftest
         check("erro inesperado no selftest", False, repr(exc))
     finally:
@@ -1114,7 +2519,7 @@ def run_selftest() -> int:
             os.environ.pop(DB_ENV, None)
         else:
             os.environ[DB_ENV] = real_env
-        check("18 limpeza completa da fixture (nada fica em /tmp)", not os.path.exists(tmp))
+        check("43 limpeza completa da fixture (nada fica em /tmp)", not os.path.exists(tmp))
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)
@@ -1132,22 +2537,26 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     p = _Parser(
         prog="coala.py",
-        description="Motor de memória persistente CoALA (SQLite): episódica, semântica, "
-                    "procedimental + working memory orçamentada.",
+        description="Motor de memória persistente CoALA (SQLite) LOCAL por projeto: episódica, "
+                    "semântica, procedimental + working memory orçamentada. Sem memória global.",
         epilog="Flags globais (em qualquer posição): --json · --db <caminho>. "
-               "Env: COALA_DB, COALA_RRF_W_FTS, COALA_RRF_W_VEC.")
+               "Env: COALA_DB, COALA_RRF_W_FTS, COALA_RRF_W_VEC. "
+               f"Instalar num projeto: {INSTALL_HINT}")
     p.add_argument("--selftest", action="store_true",
                    help="corre testes determinísticos OFFLINE em DB temporário")
     sub = p.add_subparsers(dest="cmd", metavar="<comando>")
 
-    sp = sub.add_parser("init", help="cria o esquema (idempotente)")
+    sp = sub.add_parser("init", help="cria/migra o esquema (idempotente, aditivo)")
     sp.set_defaults(func=cmd_init)
 
+    sp = sub.add_parser("where", help="mostra que base local é usada e porquê")
+    sp.set_defaults(func=cmd_where)
+
     sp = sub.add_parser("add", help="insere um registo de memória")
-    sp.add_argument("--type", required=True, choices=["episodic", "semantic", "procedural"],
+    sp.add_argument("--type", required=True, choices=list(MEMORY_TYPES),
                     help="tipo de memória CoALA")
     sp.add_argument("--content", required=True, help="texto do conhecimento")
-    sp.add_argument("--origin", default="agent", choices=["owner", "agent", "untrusted", "system"],
+    sp.add_argument("--origin", default="agent", choices=list(ORIGINS),
                     help="classe de proveniência (web → use untrusted)")
     sp.add_argument("--key", dest="key", default=None,
                     help="chave de supersessão: repetir a chave suplanta o registo ativo anterior")
@@ -1161,8 +2570,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("search", help="busca híbrida FTS5+vetorial com fusão RRF")
     sp.add_argument("query", help="consulta em linguagem natural")
-    sp.add_argument("--type", default=None, choices=["episodic", "semantic", "procedural"])
-    sp.add_argument("--tags", default=None, help="filtra por tags (CSV)")
+    sp.add_argument("--type", default=None, choices=list(MEMORY_TYPES))
+    sp.add_argument("--tags", default=None, help="filtra por tags (CSV): TODAS têm de estar presentes")
+    sp.add_argument("--any-tags", dest="any_tags", default=None, help="filtra por tags (CSV): basta UMA")
     sp.add_argument("--limit", type=int, default=10, help="máximo de resultados (predef: 10)")
     sp.add_argument("--w-fts", dest="w_fts", type=float, default=None, help="peso RRF do canal FTS")
     sp.add_argument("--w-vec", dest="w_vec", type=float, default=None, help="peso RRF do canal vetorial")
@@ -1172,8 +2582,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("recall", help="materializa working memory orçamentada para um prompt")
     sp.add_argument("query", nargs="?", default=None, help="consulta opcional de relevância")
-    sp.add_argument("--type", default=None, choices=["episodic", "semantic", "procedural"])
-    sp.add_argument("--tags", default=None, help="filtra por tags (CSV)")
+    sp.add_argument("--type", default=None, choices=list(MEMORY_TYPES))
+    sp.add_argument("--tags", default=None, help="filtra por tags (CSV): TODAS têm de estar presentes")
+    sp.add_argument("--any-tags", dest="any_tags", default=None, help="filtra por tags (CSV): basta UMA")
     sp.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
                     help="orçamento em tokens estimados (predef: 2000)")
     sp.add_argument("--top", type=int, default=12, help="máximo de excertos (predef: 12)")
@@ -1195,7 +2606,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("supersede", help="substitui explicitamente um facto por outro")
     sp.add_argument("id", type=int, help="id do registo a suplantar")
     sp.add_argument("--content", required=True, help="novo conteúdo")
-    sp.add_argument("--origin", default=None, choices=["owner", "agent", "untrusted", "system"])
+    sp.add_argument("--origin", default=None, choices=list(ORIGINS))
     sp.add_argument("--source", default=None)
     sp.add_argument("--tags", default=None)
     sp.add_argument("--valid-from", default=None)
@@ -1205,9 +2616,49 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("stats", help="contagens por tipo/proveniência/validade + tamanho do DB")
     sp.set_defaults(func=cmd_stats)
 
-    sp = sub.add_parser("export", help="dump legível para revisão humana (segredos mascarados)")
-    sp.add_argument("--format", default="md", choices=["md", "json"])
+    sp = sub.add_parser("export", help="dump para revisão humana ou git (segredos mascarados)")
+    sp.add_argument("--format", default="md", choices=["md", "json", "jsonl"],
+                    help="md (humano) · json · jsonl (canónico, determinístico, p/ diff git)")
+    sp.add_argument("--out", default=None, help="escreve num ficheiro em vez do stdout (sem corte de 48 KB)")
     sp.set_defaults(func=cmd_export)
+
+    sp = sub.add_parser("doctor", help="saúde da base: esquema, FTS5, integridade, contagens, frescura")
+    sp.add_argument("--deep", action="store_true", help="integrity_check completo (mais lento)")
+    sp.add_argument("--no-freshness", dest="no_freshness", action="store_true",
+                    help="não compara o material do projeto com a memória")
+    sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("backup", help="snapshot consistente (API de backup) em memory/backups/")
+    sp.add_argument("--out", default=None, help="caminho do ficheiro de backup (nunca sobrescreve)")
+    sp.set_defaults(func=cmd_backup)
+
+    sp = sub.add_parser("restore", help="repõe a base a partir de um backup (faz backup da atual antes)")
+    sp.add_argument("--from", dest="from_db", required=True, help="ficheiro de backup")
+    sp.add_argument("--yes", action="store_true", help="confirma a substituição")
+    sp.set_defaults(func=cmd_restore)
+
+    sp = sub.add_parser("import", help="copia registos de outra base CoALA (preserva histórico)")
+    sp.add_argument("--from", dest="from_db", required=True, help="base de origem (aberta só-leitura)")
+    sp.add_argument("--key-prefix", action="append", default=None, help="prefixo de supersession_key (repetível)")
+    sp.add_argument("--source-prefix", action="append", default=None, help="prefixo de source (repetível)")
+    sp.add_argument("--tags", default=None, help="tags (CSV; basta uma)")
+    sp.add_argument("--ids", default=None, help="ids e intervalos, ex.: 5-20,23")
+    sp.add_argument("--all", action="store_true", help="todos os registos")
+    sp.add_argument("--with-graph", dest="with_graph", action="store_true", help="copia também entidades/arestas")
+    sp.add_argument("--graph-entities", dest="graph_entities", default=None,
+                    help="restringe o grafo copiado a estas entidades (CSV)")
+    sp.add_argument("--dry-run", dest="dry_run", action="store_true", help="só conta, não escreve")
+    sp.set_defaults(func=cmd_import)
+
+    sp = sub.add_parser("ingest", help="ingere o material do projeto segundo o ingest.json (idempotente)")
+    sp.add_argument("--config", default=None, help="caminho do ingest.json (predef: o da skill local)")
+    sp.add_argument("--root", default=None, help="raiz do projeto (predef: a da skill local)")
+    sp.add_argument("--only", default=None, help="regras a ingerir (CSV)")
+    sp.add_argument("--pdf-pages", dest="pdf_pages", type=int, default=0,
+                    help="limita páginas por PDF (0 = todas; útil em testes)")
+    sp.add_argument("--dry-run", dest="dry_run", action="store_true", help="compara com a base sem escrever")
+    sp.add_argument("--verbose", action="store_true", help="detalhe por ficheiro")
+    sp.set_defaults(func=cmd_ingest)
     return p
 
 
@@ -1247,8 +2698,8 @@ def main(argv=None) -> int:
     if not getattr(args, "cmd", None):
         parser.print_help()
         raise UsageError("nenhum comando indicado",
-                         "usa `init`, `add`, `search`, `recall`, `graph`, `supersede`, `stats`,"
-                         " `export` ou `--selftest`")
+                         "usa `where`, `init`, `add`, `search`, `recall`, `graph`, `supersede`, `stats`,"
+                         " `export`, `doctor`, `backup`, `restore`, `import`, `ingest` ou `--selftest`")
     return args.func(args)
 
 

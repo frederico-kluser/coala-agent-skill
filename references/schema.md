@@ -1,10 +1,28 @@
-# Esquema CoALA-SQLite — referência técnica
+# Esquema CoALA-SQLite — referência técnica (v2)
 
-Implementação: `../scripts/coala.py` (Python 3, apenas stdlib). DB: `~/.coala-memory/coala.sqlite`
-(env `COALA_DB` / `--db`). `PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`.
-Permissões: diretório `0700`, ficheiro `0600`.
+Implementação: `scripts/coala.py` (Python 3, apenas stdlib; motor v2.0.0, esquema v2).
+Base de dados **local por projeto** — não existe memória global:
 
-## DDL (idempotente — `init` pode correr N vezes)
+```
+<projeto>/.agents/<projeto>-coala-memory-agent-skill/memory/coala.sqlite
+```
+
+`PRAGMA journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`. Permissões: pasta `memory/`
+`0700`, ficheiro `0600` (o SQLite cria `-wal`/`-shm` com o mesmo modo do ficheiro principal).
+
+## Resolução da base (ordem fixa)
+
+| # | Regra | Quando |
+|---|---|---|
+| 1 | `--db <caminho>` | casos especiais, testes, migrações |
+| 2 | env `COALA_DB` | idem (o `--selftest` usa-a para isolar uma base temporária) |
+| 3 | motor vendorizado | o `coala.py` está em `<x>-coala-memory-agent-skill/scripts/` → usa `<x>…/memory/coala.sqlite` |
+| 4 | descoberta | sobe a partir do diretório atual até `.agents/*-coala-memory-agent-skill/coala.json` |
+| 5 | nenhuma | **erro exit 3** com a instrução de instalação — nunca cai numa base global |
+
+Duas memórias no mesmo `.agents/` são ambíguas (erro exit 2): um projeto = uma memória.
+
+## DDL (idempotente e só aditivo — `init`/qualquer comando pode correr N vezes)
 
 ```sql
 -- Memória episódica + semântica + procedimental num registo unificado
@@ -42,6 +60,22 @@ CREATE TABLE IF NOT EXISTS provenance (
   entry_id INTEGER PRIMARY KEY REFERENCES memory_entries(id),
   note TEXT
 );
+-- v2: metadados da base (schema_version, created_at, engine_version, schema_migrated_at)
+CREATE TABLE IF NOT EXISTS coala_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- v2: estado da ingestão do material do projeto (frescura por sha256 + commit git)
+CREATE TABLE IF NOT EXISTS ingest_sources (
+  path TEXT PRIMARY KEY,                -- relativo à raiz do projeto
+  sha256 TEXT NOT NULL,                 -- hash do ficheiro na última ingestão ('(removido)' se saiu)
+  size INTEGER,
+  segments INTEGER NOT NULL,            -- segmentos ativos gerados (0 = removido)
+  key_base TEXT NOT NULL,               -- <key_prefix>/<path_prefix>/<path>
+  rule TEXT,                            -- regra do ingest.json que o apanhou
+  ingested_at TEXT NOT NULL,
+  git_commit TEXT                       -- HEAD do repositório no momento (se git)
+);
 
 -- índices de apoio (acréscimos ao DDL mínimo, sem alterar a forma)
 CREATE INDEX IF NOT EXISTS idx_memory_supersession ON memory_entries(supersession_key, superseded_by);
@@ -51,6 +85,9 @@ CREATE INDEX IF NOT EXISTS idx_chunks_entry ON chunks(entry_id);
 CREATE INDEX IF NOT EXISTS idx_edges_src ON entity_edges(src);
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON entity_edges(dst);
 ```
+
+`PRAGMA user_version = 2` marca o esquema v2. Uma base v0/v1 (sem `coala_meta`/`ingest_sources`) é
+migrada de forma aditiva na primeira abertura; `created_at` passa a ser o `MIN(recorded_at)`.
 
 Tabela **opcional** (só criada se a extensão `sqlite_vec` carregar):
 
@@ -72,15 +109,45 @@ Bitemporalidade: `recorded_at` = *system time* (quando a memória soube); `valid
 `valid_until=COALESCE(valid_until, agora)` — a versão antiga deixa de valer no momento em que é
 substituída, mas o registo nunca é apagado.
 
-## Supersessão (resolução de contradições)
+## Supersessão e expiração (resolução de contradições)
 
 - `add --key K` cria a nova versão e marca **todos** os registos ativos com `supersession_key=K`
   (`superseded_by = novo_id`, `valid_until = agora`) — nunca mais que uma versão ativa por chave.
 - `supersede <id> --content "…"` faz o mesmo para um registo concreto, herdando tipo/origem/chave/tags.
-- Cada evento é registado em `provenance.note` (`Suplantado por #N`, `Suplanta #M`, fonte, origem).
-  `provenance.entry_id` é chave primária: notas múltiplas são concatenadas com ` | `.
+- **Expiração** (sem sucessor): quando um segmento ou ficheiro de material desaparece, o `ingest`
+  fecha `valid_until` do registo ativo (nota `Expirado em …`). Nada é apagado nem reescrito.
+- Cada evento é registado em `provenance.note` (`Suplantado por #N`, `Suplanta #M`, `Expirado`,
+  `Importado de <base>#<id>`, fonte, origem). Notas múltiplas são concatenadas com ` | `.
 - Por predefinição, `search`/`recall` **excluem** registos suplantados e expirados; `--include-superseded`
   e `--include-expired` trazem-nos de volta (marcados como `SUPERADO por #N` / `EXPIRADO`).
+
+## Ingestão do material do projeto (`ingest` + `ingest.json`)
+
+Cada regra do `ingest.json` diz que ficheiros (glob, com `**`) entram, em que modo e com que
+proveniência. A **primeira** regra que apanha um ficheiro ganha; exclusões padrão: `.git`,
+`node_modules`, `.agents`, `.claude`, `dist`, `build`, `.next`, `out`, `__pycache__`.
+
+| `mode` | Segmentação | Chave de supersessão |
+|---|---|---|
+| `markdown` | por cabeçalhos `#…####`, segmentos ≤ 1200 caracteres, cabeçalho repetido | `<key_prefix>/<lógico>#000` |
+| `text` | por parágrafos ≤ 1200, prefixo `[<lógico>]` | `<key_prefix>/<lógico>#000` |
+| `whole` | ficheiro inteiro num bloco ``` ``` ``` (scripts, manifestos) | `<key_prefix>/<lógico>` |
+| `pdf` | `pdftotext -enc UTF-8`, por página, marcador `[<lógico> · pág. N]` | `<key_prefix>/<lógico>#0000` |
+
+`<lógico>` = `<path_prefix>/<caminho relativo>` (ou só o caminho se `path_prefix` vazio) — é também
+o `source` do registo. Tags aceitam `{stem}`, `{name}`, `{dir}`, `{rule}`. Idempotência: conteúdo
+igual = NO-OP; mudou = supersessão pela mesma chave; segmentos a mais / ficheiro removido = expiram.
+Sem `pdftotext`, as regras `pdf` são ignoradas com aviso (degradação graciosa). `graph` no
+`ingest.json` declara entidades/arestas aplicadas de forma idempotente.
+
+## Importação entre bases (`import`)
+
+`import --from <base> --key-prefix P | --source-prefix P | --tags T | --ids 5-20 | --all` abre a
+origem **só-leitura** e copia preservando tipo, conteúdo, origem, chave, `recorded_at`, validade,
+fonte, tags e proveniência (+ nota `Importado de <base>#<id>`). Traz o **fecho da cadeia de
+supersessão** (versões anteriores/posteriores dos selecionados) e religa `superseded_by`. É
+idempotente (identidade = tipo + conteúdo + `recorded_at` + chave) e mantém o invariante
+"≤ 1 versão ativa por chave" (a de `recorded_at` mais recente ganha). `--with-graph` copia entidades.
 
 ## Busca híbrida e fórmula RRF
 
@@ -115,7 +182,7 @@ Ordem de tentativa:
 2. Caso contrário — e **nunca** com erro — usa o fallback local documentado:
 
 ```
-tokens = unigramas (peso 1.0) + bigramas consecutivos (peso 0.75)   [minúsculas, sem diacríticos]
+tokens = unigramas (peso 1.0) + bigramas consecutivos (peso 0.75)   [minúsculas]
 índice = sha1(feature) primeiros 4 bytes → % 256                     [hashing trick]
 vetor  = contagens pesadas por índice                                [float32 × 256]
 vetor  = vetor / ‖vetor‖₂                                            [normalização L2]
@@ -138,18 +205,36 @@ juntas). Cada chunk tem: texto (FTS5 via tabela de conteúdo externo) + embeddin
 - Tokens ≈ `ceil(chars / 4)` (determinístico; é uma estimativa conservadora, não um tokenizer real).
 - `recall` enche a working memory por seleção gulosa: ordena por relevância (0.7) + recência (0.3),
   entra quem couber no `--budget`; um excerto grande não bloqueia os seguintes.
-- Toda a saída passa por **redação** de segredos (padrões `sk-`, `whsec_`, `cfut_`, `ghp_`, `AKIA…`,
-  `xox*`, `hf_`, `glpat-`, `npm_`, JWT, chaves privadas, `api_key=…`) e por um **portão de 48 KB**
-  (com aviso de truncagem). A redação é na saída; o conteúdo é guardado tal como foi dado.
+- Toda a saída passa por **redação** de segredos (padrões `sk-`, `whsec_`, `cfut_`, `gd_pat_`, `ghp_`,
+  `AKIA…`, `xox*`, `hf_`, `glpat-`, `npm_`, JWT, chaves privadas, `api_key=…`) e por um **portão de
+  48 KB** (com aviso de truncagem). `export --out <ficheiro>` escreve o dump completo, também redigido.
+  A redação é na saída; o conteúdo é guardado tal como foi dado — por isso não se guardam segredos.
+
+## Saúde, backup e restauro
+
+- `doctor [--deep]`: python/SQLite/FTS5/sqlite-vec/pdftotext, resolução da base, permissões,
+  `journal_mode`, `quick_check` (ou `integrity_check`), tabelas e `user_version`, `integrity-check`
+  do FTS5, chunks↔índice, órfãos, cadeia de supersessão, ≤ 1 ativo por chave, proveniência,
+  contagens, **frescura** (ficheiros do `ingest.json` × `ingest_sources`) e motor local × manifesto.
+  Exit 1 (com `Erro: … — Solução: …`) se houver alguma linha `FAIL`.
+- `backup [--out F]`: snapshot consistente pela API de backup do SQLite em `memory/backups/`
+  (`journal_mode=DELETE`, ficheiro autónomo, `0600`, nunca sobrescreve).
+- `restore --from F --yes`: valida o backup (`quick_check` + tabelas), faz backup da base atual
+  (`coala-pre-restore-*.sqlite`) e só depois repõe.
 
 ## Regras de origem (proveniência)
 
 | `origin_class` | Uso |
 |---|---|
 | `owner` | dito/determinado pelo humano — máxima confiança |
-| `agent` | deduzido/gerado pelo agente |
-| `untrusted` | web, terceiros, dados não validados — nunca promover sem validação |
-| `system` | registos de infraestrutura/automação |
+| `agent` | deduzido/gerado pelo agente, docs escritos no repo |
+| `untrusted` | web, PDFs e ferramentas de terceiros, dados não validados — nunca promover sem validação |
+| `system` | registos de infraestrutura/automação (ex.: manifestos) |
 
 `add --source https://…` com `--origin` no predefinido (`agent`) é reclassificado automaticamente
 para `untrusted`. Cada inserção escreve nota em `provenance` (origem, fonte, suplantamentos).
+
+## Contrato de erros
+
+`Erro: <o quê> — Solução: <o que fazer>` em stderr · exit `0` sucesso · `1` operacional ·
+`2` uso inválido · `3` dependência ou instalação em falta (inclui "não há memória local").
