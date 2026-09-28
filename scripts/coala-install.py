@@ -3,7 +3,7 @@
 """
 coala-install.py — INSTALADOR e CONFIGURADOR da memória CoALA/SQLite LOCAL por projeto.
 
-Materializa, de forma idempotente, em <projeto>/.agents/<projeto>-coala-memory-agent-skill/:
+Materializa, de forma idempotente, em <projeto>/.agents/<projeto>-agent-skill/:
   SKILL.md              skill local, chamada pelos agentes durante o desenvolvimento
   scripts/coala.py      motor vendorizado (cópia exata do motor desta skill global)
   references/schema.md  DDL canónico + RRF + fallback vetorial
@@ -97,6 +97,92 @@ def mode_of(path: str):
 def slugify(name: str) -> str:
     s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+
+
+def skill_dirname(project: str) -> str:
+    """Convenção OBRIGATÓRIA: <projeto>-agent-skill, tudo em minúsculas.
+
+    `coala-agent-skill` fica `coala-agent-skill` (sem duplicar sufixo); nomes
+    legados (`<projeto>-coala-memory-agent-skill`, `<projeto>-memory-agent-skill`)
+    migram para o novo padrão.
+    """
+    base = project
+    for suf in ("-coala-memory-agent-skill", "-memory-agent-skill", "-coala-memory"):
+        if base.endswith(suf):
+            base = base[: -len(suf)]
+            break
+    if base.endswith("-agent-skill"):
+        return base
+    return f"{base}-agent-skill"
+
+
+def project_of_skill(name: str) -> str:
+    """Extrai o nome do projeto a partir do nome da skill (para mensagens)."""
+    for suf in ("-coala-memory-agent-skill", "-memory-agent-skill", "-agent-skill"):
+        if name.endswith(suf):
+            return name[: -len(suf)] or name
+    return name
+
+
+def migrate_legacy_names(root: str, target: str) -> str | None:
+    """Renomeia memórias com nome legado para <projeto>-agent-skill preservando a base.
+
+    Repara também os symlinks de registro e o bloco gerido em AGENTS.md/CLAUDE.md.
+    """
+    agents = os.path.join(root, ".agents")
+    if not os.path.isdir(agents):
+        return None
+    legacy = sorted(
+        n for n in os.listdir(agents)
+        if n != target
+        and any(n.endswith(s) for s in E.LEGACY_SKILL_SUFFIXES)
+        and os.path.isfile(os.path.join(agents, n, E.MANIFEST_NAME))
+    )
+    for name in legacy:
+        src = os.path.join(agents, name)
+        dst = os.path.join(agents, target)
+        if os.path.exists(dst):
+            raise CoalaError(f"não posso migrar {name}: {target} já existe",
+                             "remove/rename manualmente a pasta antiga e repete")
+        os.rename(src, dst)
+        E.emit(f"  · migrate .agents/{name} → .agents/{target}")
+        repair_links_and_docs(root, name, target)
+        return dst
+    return None
+
+
+def repair_links_and_docs(root: str, old: str, new: str) -> None:
+    """Repara symlinks de registro e menções do bloco gerido após uma migração."""
+    rel_old, rel_new = f".agents/{old}", f".agents/{new}"
+    for regdir, mk in (("skills", ".agents/skills"), (".claude/skills", ".claude/skills")):
+        d = os.path.join(root, *regdir.split("/"))
+        if not os.path.isdir(d):
+            continue
+        link = os.path.join(d, old)
+        if os.path.islink(link):
+            target_rel = os.path.relpath(os.path.join(agents_dir(root), new), d)
+            os.remove(link)
+            os.symlink(target_rel, os.path.join(d, new))
+    for fname in ("AGENTS.md", "CLAUDE.md"):
+        p = os.path.join(root, fname)
+        if os.path.isfile(p):
+            txt = read_text(p)
+            if old in txt:
+                write_text(p, txt.replace(old, new))
+
+
+def agents_dir(root: str) -> str:
+    return os.path.join(root, ".agents")
+
+
+def read_text(p: str) -> str:
+    with open(p, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def write_text(p: str, s: str) -> None:
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(s)
 
 
 def foreign_coala(root: str) -> list:
@@ -322,13 +408,14 @@ def cmd_install(args) -> int:
     if fails:
         raise DependencyError("; ".join(f"{c[1]}: {c[2]}" for c in fails), fails[0][3])
 
-    skill = project + SUFFIX
+    skill = skill_dirname(project)
     skill_dir = os.path.join(root, ".agents", skill)
+    skill_dir = migrate_legacy_names(root, skill) or skill_dir
     others = [s for s in installed_skills(root) if os.path.basename(s) != skill]
     if others:
         raise UsageError(f"já existe outra memória CoALA neste projeto: {os.path.basename(others[0])}",
                          f"um projeto = uma memória; reconfigura-a com --name "
-                         f"{os.path.basename(others[0])[:-len(SUFFIX)]}")
+                         f"{project_of_skill(os.path.basename(others[0]))}")
     old = load_manifest(skill_dir)
     managed_old = old.get("managed") or {}
     policy = args.git_policy or old.get("git_policy") or "ignore"

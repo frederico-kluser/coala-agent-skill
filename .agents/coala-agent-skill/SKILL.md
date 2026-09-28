@@ -1,5 +1,5 @@
 ---
-name: coala-agent-skill-coala-memory-agent-skill
+name: coala-agent-skill
 description: "Memória CoALA/SQLite LOCAL do projeto coala-agent-skill — episódica (decisões e eventos datados), semântica (factos do projeto e material ingerido), procedimental (como se faz aqui) e working memory orçamentada, com busca híbrida FTS5+vetor (RRF), proveniência e supersessão. Use SEMPRE durante o desenvolvimento em coala-agent-skill — no início de cada tarefa para recuperar contexto, quando precisares de 'o que sabemos sobre…', 'porque decidimos…', 'como se faz isto neste projeto', 'o que diz o material sobre…', e no fim para registar decisões, factos e procedimentos duráveis. Não usar para segredos nem para estado volátil da tarefa."
 metadata:
   type: coala-project-memory
@@ -16,7 +16,7 @@ tem a sua. O motor é `scripts/coala.py` (cópia vendorizada, Python 3 stdlib, s
 sozinho esta base: não precisas de `--db`.
 
 ```bash
-COALA="python3 .agents/coala-agent-skill-coala-memory-agent-skill/scripts/coala.py"   # a partir da raiz do projeto
+COALA="python3 .agents/coala-agent-skill/scripts/coala.py"   # a partir da raiz do projeto
 $COALA where                                          # confirma a base em uso
 ```
 
@@ -67,6 +67,9 @@ Flags globais em qualquer posição: `--json` (saída estruturada) e `--db <cami
 
 Fontes definidas em `ingest.json` (é teu: o instalador nunca o reescreve):
 
+- `sessao` — `references/consolidacao-*.md` → markdown · semantic · origem `agent` · tags `sessao,consolidacao,{stem}`
+- `skill` — `SKILL.md` → markdown · semantic · origem `agent` · tags `skill,coala`
+- `referencias` — `references/*.md` → markdown · semantic · origem `agent` · tags `referencia,coala,{stem}`
 - `readme` — `README.md` → markdown · semantic · origem `agent` · tags `docs,readme`
 - chaves de supersessão: `proj/<ficheiro>#<segmento>` (estáveis → re-ingestão idempotente)
 
