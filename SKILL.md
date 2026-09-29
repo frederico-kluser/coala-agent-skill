@@ -88,6 +88,8 @@ $COALA recall "<tarefa>" --budget 1500          # orientar (início de cada tare
 $COALA search "<termos>" --limit 5              # recuperar (--tags = todas · --any-tags = basta uma)
 $COALA add --type semantic --content "…" --key "<assunto>"   # aprender (fim da tarefa)
 $COALA ingest · doctor · backup · stats · where · export --format jsonl
+$COALA import --jsonl <f|-> [--dry-run]         # refaz registos/supersessões pelos ids por conteúdo
+$COALA forget --tag <t> --dry-run               # conta; sem --dry-run APAGA de verdade (privacidade)
 ```
 
 O motor resolve a base sozinho (motor vendorizado → a sua `memory/`; ou descoberta a subir do
@@ -99,6 +101,10 @@ diretório atual) e **nunca** cai numa base global: sem instalação dá `Erro �
   geridos cujo sha256 bate com o manifesto (personalizados ficam, com aviso); `doctor` mostra drift.
 - **Migrar** registos de outra base CoALA: `$COALA import --from <base> --key-prefix … | --ids … | --tags …`
   (origem só-leitura; preserva `recorded_at`, proveniência e cadeias de supersessão; idempotente).
+  Entre máquinas/bases sem acesso ao ficheiro: `export --format jsonl --out f` → `import --jsonl f`
+  (esquema v3: ids por conteúdo, iguais em qualquer máquina; reimportar = 0 registos novos).
+- **Esquecer** (privacidade): `$COALA forget --tag <t> [--dry-run]` apaga todas as versões com a tag em
+  todas as tabelas (FTS5, vetores, proveniência, grafo); irreversível — conta antes com `--dry-run`.
 - **Backup/restauro**: `$COALA backup` (snapshot consistente em `memory/backups/`) e
   `$COALA restore --from <f> --yes` (faz backup da base atual antes).
 - **Listar**: `$INST list [--root ~/Projects]` (também sinaliza topologias próprias, ex. ondokai).
@@ -116,7 +122,8 @@ O `doctor` falha se o git não estiver a ignorar a base ou se ela estiver no ín
 1. **Uma memória por projeto**, sempre em `.agents/<projeto>-agent-skill/`. Sem memória global.
 2. **Proveniência primeiro**: `owner` > `agent` > `untrusted` (web, PDFs de terceiros); `system` = automação.
    `untrusted` nunca vira diretiva sem validação humana.
-3. **Supersessão, nunca reescrita**: factos mudam por chave; material que some expira; nada se apaga.
+3. **Supersessão, nunca reescrita**: factos mudam por chave; material que some expira; nada se apaga
+   (exceto o `forget --tag` explícito, para privacidade).
 4. **Recall orçamentado, nunca dump**; saída mascarada de segredos; **nunca guardar segredos**.
 5. **Idempotência total**: reinstalar, reingerir e reimportar sem mudanças é NO-OP.
 6. **Nada destrutivo sem rede**: `--force` guarda `.bak`; `restore` faz backup antes; backups nunca sobrescrevem.
@@ -129,7 +136,7 @@ doctor com FAIL) · `2` uso inválido · `3` dependência/instalação em falta.
 ## Testes
 
 ```bash
-python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 43 testes offline
+python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 58 testes offline
 python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # instalador: 19 testes offline
 ```
 
@@ -140,7 +147,7 @@ python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # 
 - `references/consolidacao-memoria-20260927.md` — consolidação da memória interna da máquina em CoALA: 81 `LEARNINGS.md` migrados, todas as skills de memória deletadas, 34 memórias locais, regras novas (aprender = `coala.py add`).
 - `references/consolidacao-conhecimento-20260927.md` — etapa 2: as 10 skills `knowledge-*` da suite ComfyUI migradas para a memória CoALA do projeto (registos `#317–#326`, chaves `knowledge/<skill>`) e deletadas; 23 ficheiros vivos repontados; conhecimento vive só no CoALA.
 - `references/template.md` — anatomia da skill por projeto (derivada da implementação ondokai, traduzida para Python stdlib).
-- `references/schema.md` — DDL canónico v2, resolução da base, ingestão, importação, RRF, fallback vetorial.
+- `references/schema.md` — DDL canónico v3, id por conteúdo, resolução da base, ingestão, importação (`--from`/`--jsonl`), `forget`, RRF, fallback vetorial.
 - `references/coala.md` — modelo CoALA, porque a memória é local, Letta/MemGPT, OpenClaw, LANTERN.
 - `references/base-tecnica.md` + `references/fundamentacao-coala-sqlite.md` — base técnica (origem declarada).
 - `scripts/link-skill-global.sh` / `scripts/unlink-skill-global.sh` — registar/desregistar skills nos 12 skill roots.
