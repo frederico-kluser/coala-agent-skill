@@ -1,5 +1,10 @@
 # Base técnica do CoALA — origem e rastreabilidade
 
+> **Nota (v3, 2026-10-12):** este documento regista a base técnica ORIGINAL (2026-09-26) e a
+> rastreabilidade das decisões das v1–2. Três linhas da tabela já não descrevem o motor: a fusão RRF,
+> o tríptico com `sqlite-vec` e o fallback hashing-256 saíram na v3, depois de medidos. O que mudou e
+> porquê — com a pesquisa e as medições — está em `pesquisa-2026-10.md`; o esquema atual, em `schema.md`.
+
 Este documento cumpre o bloco `<base_tecnica_coala>` do prompt
 `/home/ondokai/Documentos/prompt-coala-skill-unica-instaladora.xml`: declara **de onde vem** a
 documentação técnica e liga cada decisão do motor/instalador à passagem que a fundamenta.

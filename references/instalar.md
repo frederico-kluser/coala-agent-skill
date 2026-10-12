@@ -1,4 +1,4 @@
-# Instalar a memória CoALA local num projeto — guia completo
+# Instalar a memória + catálogo CoALA local num projeto — guia completo
 
 ```bash
 INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
@@ -6,14 +6,14 @@ INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
 
 ## 1. O que fica instalado
 
-Uma memória **por projeto**, sempre em `<projeto>/.agents/<projeto>-coala-memory-agent-skill/`
+Uma memória **por projeto**, sempre em `<projeto>/.agents/<projeto>-coala-agent-skill/`
 (`<projeto>` = nome da pasta normalizado: minúsculas, `[a-z0-9-]`; `--name` para outro nome).
 
 | Caminho | Dono | Papel |
 |---|---|---|
 | `SKILL.md` | instalador (gerido) | skill local que os agentes chamam durante o desenvolvimento |
 | `scripts/coala.py` | instalador (gerido) | motor vendorizado, cópia exata do motor global |
-| `references/schema.md` | instalador (gerido) | DDL canónico, RRF, fallback vetorial |
+| `references/schema.md` | instalador (gerido) | esquema, índice BM25F, catálogo de código |
 | `memory/.gitignore` | instalador (gerido) | política git |
 | `coala.json` | instalador | manifesto (versão do motor, sha256 dos geridos, política git, datas) |
 | `ingest.json` | **utilizador** | fontes do material do projeto (criado uma vez; nunca reescrito) |
@@ -29,23 +29,26 @@ guardando `<ficheiro>.bak-<timestamp>`.
 ## 2. Pré-requisitos
 
 `python3` ≥ 3.8 com SQLite **FTS5** (obrigatórios; falta → exit 3). Opcionais com degradação
-graciosa: `sqlite-vec` (senão fallback `hashing-256`), `pdftotext` (senão regras `pdf` inativas),
-`git` (senão sem verificação do `.gitignore`). O instalador verifica tudo e mostra-o no topo da saída.
+graciosa: `pdftotext` (senão regras `pdf` inativas) e `git` (senão sem verificação do `.gitignore` e o
+catálogo de código percorre as pastas em vez de usar `git ls-files`). O instalador verifica tudo e
+mostra-o no topo da saída.
 
 ## 3. Instalação passo a passo
 
 ```bash
 cd /caminho/do/projeto
 $INST install --project . --dry-run     # 1. plano (mkdir/write/init-db/symlink/AGENTS.md) sem escrever nada
-$INST install --project .               # 2. instala; repetir é NO-OP ("instalação já conforme")
-$EDITOR .agents/<p>-coala-memory-agent-skill/ingest.json   # 3. (opcional) ajustar fontes/proveniência
-$INST install --project .               # 3b. re-renderiza o SKILL.md com as regras novas
-$INST install --project . --ingest      # 4. ingere o material (ou: python3 .agents/<skill>/scripts/coala.py ingest)
-$INST doctor --project .                # 5. verificação completa (secção 5)
+$INST install --project .               # 2. instala e faz o 1.º sync (documentos + catálogo de código); repetir é NO-OP
+$EDITOR .agents/<p>-coala-agent-skill/ingest.json   # 3. (opcional) ajustar fontes/proveniência
+$INST install --project .               # 3b. re-renderiza o SKILL.md com as regras novas e sincroniza
+$INST doctor --project .                # 4. verificação completa (secção 5)
 ```
+
+`--no-sync` instala sem sincronizar (depois: `python3 .agents/<skill>/scripts/coala.py sync`).
 
 Recusas de segurança: raiz do sistema ou home; projeto com memória CoALA própria noutra topologia
 (ex.: ondokai — `--allow-foreign` para coexistir de propósito); segunda memória no mesmo projeto.
+Num projeto com a **versão antiga**, o `install` faz o `upgrade` (secção 7).
 
 ## 4. `ingest.json` — o material do projeto
 
@@ -61,9 +64,15 @@ Recusas de segurança: raiz do sistema ou home; projeto com memória CoALA próp
     {"name": "runbooks", "include": ["scripts/*.sh"], "mode": "whole", "type": "procedural", "origin": "agent", "tags": "script"},
     {"name": "pdfs", "include": ["docs/**/*.pdf"], "mode": "pdf", "type": "semantic", "origin": "untrusted", "tags": "pdf,doc:{stem}"}
   ],
+  "code": {"enabled": true, "include": [], "exclude": ["legacy/**"]},
   "graph": {"entities": [{"name": "API", "kind": "sistema"}], "edges": [["API", "usa", "SQLite"]]}
 }
 ```
+
+- `code`: o **catálogo de código é automático** (não precisa de regras): todos os ficheiros de código do
+  repositório, respeitando o `.gitignore`, viram um cartão + símbolos com linha. `include`/`exclude` são
+  globs; `enabled: false` desliga; `max_files` (4000) e `max_bytes` (400 KB) limitam. Um ficheiro apanhado
+  por uma regra de documentos (ex.: `whole`) não é catalogado como código.
 
 - `include`: globs relativos à raiz (com `**`, `[0-9]`); a **primeira regra** que apanha um ficheiro ganha
   (põe as específicas antes das genéricas). Exclusões padrão: `.git`, `node_modules`, `.agents`, `.claude`,
@@ -77,37 +86,57 @@ Recusas de segurança: raiz do sistema ou home; projeto com memória CoALA próp
 - `tags`: CSV com `{stem}`, `{name}`, `{dir}`, `{rule}`.
 - Chaves: `<key_prefix>/<path_prefix>/<ficheiro>#<segmento>` (estáveis). Mudar conteúdo **ou** tipo/origem/
   tags de uma regra gera nova versão por supersessão; segmentos/ficheiros que saem **expiram**.
-- `python3 .agents/<skill>/scripts/coala.py ingest --dry-run` mostra novos/iguais/atualizados/expirados sem escrever.
+- `python3 .agents/<skill>/scripts/coala.py sync --dry-run` mostra novos/iguais/atualizados/expirados sem escrever
+  (`ingest` é o nome antigo do mesmo comando; `sync --full` relê tudo).
 
 ## 5. Verificação pós-instalação (checklist)
 
 ```bash
 $INST doctor --project .                                        # 0 FAIL (avisos explicados com Solução)
-COALA="python3 .agents/<p>-coala-memory-agent-skill/scripts/coala.py"
+COALA="python3 .agents/<p>-coala-agent-skill/scripts/coala.py"
 $COALA where                                                    # "resolvida por: motor da skill local"
 $COALA stats                                                    # contagens coerentes com o ingest
-$COALA recall "tema central do projeto" --budget 800            # devolve excertos do projeto
-git check-ignore -v .agents/<p>-coala-memory-agent-skill/memory/coala.sqlite   # base ignorada (política ignore)
+$COALA map                                                      # o catálogo: código, documentos, notas
+$COALA recall "tema central do projeto" --budget 800            # notas + ponteiros para docs e código
+git check-ignore -v .agents/<p>-coala-agent-skill/memory/coala.sqlite   # base ignorada (política ignore)
 ls -l .agents/skills/ .claude/skills/                           # symlinks → ../(../.agents/)<skill>
 ```
 
 O `doctor` do instalador cobre: convenção de nome, manifesto, ficheiros geridos (intactos/personalizados),
 motor local × global, `ingest.json`, `.gitignore` e `git check-ignore`/`ls-files`, registo por symlinks,
-bloco no AGENTS.md; e, pelo motor local: runtime, permissões, WAL, `quick_check`, esquema v2, FTS5
-`integrity-check`, chunks↔índice, órfãos, cadeia de supersessão, ≤ 1 versão ativa por chave,
-proveniência, contagens e **frescura** (ficheiros × última ingestão, por sha256).
+bloco no AGENTS.md; e, pelo motor local: runtime, nome da skill, permissões, WAL, `quick_check`, esquema
+v4 e versão do índice, FTS5 `integrity-check`, chunks↔índice, órfãos, cadeia de supersessão, ≤ 1 versão
+ativa por chave, proveniência, catálogo de código, âncoras das notas, contagens e **frescura**
+(ficheiros × última sincronização).
 
 ## 6. Operação diária
 
-É feita pela skill local (ver o `SKILL.md` gerado): `recall` no início de cada tarefa, `search`/`graph`
-quando preciso, `add`/`supersede` no fim para o que for durável, `ingest` quando o material muda
-(o `doctor` avisa). `--tags a,b` exige todas as tags; `--any-tags a,b` basta uma.
+É feita pela skill local (ver o `SKILL.md` gerado), por níveis: `map` (o que existe) → `recall` no início
+de uma tarefa não trivial (notas + ponteiros) → `search`/`symbols`/`refs` → `get <id>` → abrir o ficheiro.
+No fim, `add`/`supersede` para o que for durável, verificado e novo. O `recall` e o `map` re-sincronizam
+sozinhos quando o projeto muda; `review` lista o que consolidar. `--tags a,b` exige todas as tags;
+`--any-tags a,b` basta uma; `--kind note|doc|code` escolhe a espécie.
 
-## 7. Atualizar
+## 7. Atualizar e arrumar versões antigas
 
 Depois de mudar o motor ou o template nesta skill global: `$INST install --project <p>` em cada projeto
 (`$INST list` mostra-os). O esquema migra de forma aditiva (`PRAGMA user_version`). Motor local com
 alterações próprias é preservado (WARN no doctor) até `--force`.
+
+Projetos com a **versão antiga** — pasta `<p>-coala-memory-agent-skill`, `<p>-memory-agent-skill` ou
+`<p>-agent-skill` (sem a técnica), ou motor < 3 — arrumam-se com o `upgrade` (skill
+`coala-upgrade-agent-skill`):
+
+```bash
+$INST upgrade --project <p> --dry-run    # plano
+$INST upgrade --project <p>              # backup → nome novo (+ symlink do antigo) → motor/SKILL.md/bloco →
+                                         # esquema e índice → sync (catálogo de código) → doctor
+$INST upgrade --all [--root ~/Projects] [--dry-run]
+```
+
+Nada é apagado: a base fica em `memory/backups/coala-pre-upgrade-<data>.sqlite`, ficheiros geridos
+personalizados em `.bak-<data>`, e o symlink `.agents/<antigo> → <novo>` mantém a funcionar os caminhos
+que o projeto tenha escritos em código ou documentos (o upgrade lista-os). Repetir é NO-OP.
 
 ## 8. Backup e restauro
 
@@ -135,9 +164,11 @@ Não há comando de desinstalação — remoção é decisão humana:
 | Mensagem | Causa | Solução |
 |---|---|---|
 | `nenhuma memória CoALA local encontrada …` (exit 3) | projeto sem instalação, ou comando fora do projeto | `$INST install --project <raiz>` ou corre dentro do projeto |
-| `há mais do que uma memória CoALA em …/.agents` (exit 2) | duas skills `*-coala-memory-agent-skill` | mantém uma; `--db` para escolher |
+| `há mais do que uma memória CoALA em …/.agents` (exit 2) | duas pastas de memória (com `coala.json`) | mantém uma; `--db` para escolher |
+| doctor `WARN nome da skill` / `versão` | instalação de uma versão antiga | `$INST upgrade --project <p>` |
+| nota com `⚠ <ficheiro> mudou desde que esta nota foi escrita` | o ficheiro citado mudou | confirmar no código; se a nota já não vale, `supersede <id>` (`$COALA review` lista todas) |
 | `o projeto já tem uma memória CoALA própria …` | topologia própria (ex. ondokai) | não instalar; `--allow-foreign` só de propósito |
-| doctor `WARN frescura` | material mudou desde a última ingestão | `$COALA ingest` |
+| doctor `WARN frescura` | o projeto mudou desde a última sincronização | `$COALA sync` |
 | doctor `FAIL git ignora a base` | `.gitignore` alterado/removido | `$INST install --project <p>` repõe |
 | doctor `FAIL uma versão ativa por chave` | escrita externa à base | `supersede` as versões a mais ou `restore` |
 | `conflito (personalizado, preservado)` | editaste um ficheiro gerido | mantém, ou `--force` (fica `.bak`) |

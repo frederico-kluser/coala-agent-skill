@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# link-skill-global.sh — regista ESTA skill, por symlink, em todos os skill roots
+# link-skill-global.sh — regista as skills DESTE repositório, por symlink, em todos os skill roots
 # globais desta máquina (mesmas convenções do config-agent-skills). Idempotente.
+# Skills registadas: a da raiz (coala-agent-skill — instala) e cada pasta skills/<nome>/ com SKILL.md
+# (coala-upgrade-agent-skill — arruma projetos com a versão antiga).
 # Uso:  ./link-skill-global.sh [--check] [--dry-run]
 set -uo pipefail
 
-SKILL_NAME="$(basename "$(cd "$(dirname "$0")/.." && pwd)")"
-SRC="$(readlink -f "$(cd "$(dirname "$0")/.." && pwd)")"
+REPO="$(readlink -f "$(cd "$(dirname "$0")/.." && pwd)")"
 BAK_ROOT="${HOME}/Agent-Skills/.link-backups"
 
 MODE=apply
@@ -13,7 +14,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check)   MODE=check ;;
     --dry-run) MODE=dryrun ;;
-    -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "opção desconhecida: $1" >&2; exit 2 ;;
   esac
   shift
@@ -28,22 +29,28 @@ hdr(){ printf '\n\033[1m== %s\033[0m\n' "$*"; }
 FAIL=0
 TS="$(date +%Y%m%d-%H%M%S)"
 
-hdr "0. Preflight — $SKILL_NAME"
-[ -f "$SRC/SKILL.md" ] || { err "fonte inválida: $SRC/SKILL.md não existe"; exit 1; }
-ok "fonte: $SRC"
+declare -a SKILLS=("$REPO")
+for d in "$REPO"/skills/*/; do
+  [ -f "${d}SKILL.md" ] && SKILLS+=("${d%/}")
+done
 
-# Frontmatter estrutural (delimitadores + name/description não vazios + name == diretório)
-if ! awk -v want="$SKILL_NAME" '
-  NR==1 && $0!="---" { print "sem frontmatter"; exit 1 }
-  NR>1 && $0=="---"  { end=1; exit }
-  /^name:/        { sub(/^name:[ \t]*/,""); n=$0 }
-  /^description:/ { sub(/^description:[ \t]*/,""); d=$0 }
-  END { if(!end||n==""||d==""){print "frontmatter incompleto"; exit 1}
-        if(n!=want){print "name="n" != "want; exit 1} }
-' "$SRC/SKILL.md" >/dev/null 2>&1; then
-  err "frontmatter inválido em $SRC/SKILL.md (precisa de name == '$SKILL_NAME' e description)"; exit 1
-fi
-ok "frontmatter válido"
+hdr "0. Preflight — ${#SKILLS[@]} skill(s) em $REPO"
+for SRC in "${SKILLS[@]}"; do
+  NAME="$(basename "$SRC")"
+  [ -f "$SRC/SKILL.md" ] || { err "fonte inválida: $SRC/SKILL.md não existe"; exit 1; }
+  # Frontmatter estrutural (delimitadores + name/description não vazios + name == diretório)
+  if ! awk -v want="$NAME" '
+    NR==1 && $0!="---" { print "sem frontmatter"; exit 1 }
+    NR>1 && $0=="---"  { end=1; exit }
+    /^name:/        { sub(/^name:[ \t]*/,""); n=$0 }
+    /^description:/ { sub(/^description:[ \t]*/,""); d=$0 }
+    END { if(!end||n==""||d==""){print "frontmatter incompleto"; exit 1}
+          if(n!=want){print "name="n" != "want; exit 1} }
+  ' "$SRC/SKILL.md" >/dev/null 2>&1; then
+    err "frontmatter inválido em $SRC/SKILL.md (precisa de name == '$NAME' e description)"; exit 1
+  fi
+  ok "$NAME — fonte e frontmatter válidos ($SRC)"
+done
 
 hdr "1. Descoberta dos skill roots globais"
 declare -a ROOTS=() WHY=()
@@ -65,39 +72,44 @@ done
 printf '  %d roots\n' "${#ROOTS[@]}"
 
 hdr "2. Symlinks"
-for i in "${!ROOTS[@]}"; do
-  root="${ROOTS[$i]}"; why="${WHY[$i]}"; dest="$root/$SKILL_NAME"
-  if [ ! -d "$root" ]; then
-    if [ "$MODE" = apply ]; then mkdir -p "$root" && act "$root — root criado"; else skip "$root (seria criado)"; fi
-  fi
-  if [ -L "$dest" ]; then
-    cur="$(readlink -f "$dest" 2>/dev/null || true)"
-    if [ "$cur" = "$SRC" ]; then ok "$dest — já correto ($why)"; continue; fi
-    if [ "$MODE" = apply ]; then
-      mkdir -p "$BAK_ROOT/$TS"; mv "$dest" "$BAK_ROOT/$TS/" && act "$dest — link divergente movido para backup"
-    else
-      act "$dest — link divergente seria movido ($why)"; continue
+for SRC in "${SKILLS[@]}"; do
+  NAME="$(basename "$SRC")"
+  for i in "${!ROOTS[@]}"; do
+    root="${ROOTS[$i]}"; why="${WHY[$i]}"; dest="$root/$NAME"
+    if [ ! -d "$root" ]; then
+      if [ "$MODE" = apply ]; then mkdir -p "$root" && act "$root — root criado"; else skip "$root (seria criado)"; fi
     fi
-  elif [ -e "$dest" ]; then
-    if [ "$MODE" = apply ]; then
-      mkdir -p "$BAK_ROOT/$TS"; mv "$dest" "$BAK_ROOT/$TS/" && act "$dest — diretório real movido para backup"
-    else
-      act "$dest — diretório real seria movido ($why)"; continue
+    if [ -L "$dest" ]; then
+      cur="$(readlink -f "$dest" 2>/dev/null || true)"
+      if [ "$cur" = "$SRC" ]; then ok "$dest — já correto ($why)"; continue; fi
+      if [ "$MODE" = apply ]; then
+        mkdir -p "$BAK_ROOT/$TS"; mv "$dest" "$BAK_ROOT/$TS/" && act "$dest — link divergente movido para backup"
+      else
+        act "$dest — link divergente seria movido ($why)"; continue
+      fi
+    elif [ -e "$dest" ]; then
+      if [ "$MODE" = apply ]; then
+        mkdir -p "$BAK_ROOT/$TS"; mv "$dest" "$BAK_ROOT/$TS/" && act "$dest — diretório real movido para backup"
+      else
+        act "$dest — diretório real seria movido ($why)"; continue
+      fi
     fi
-  fi
-  if [ "$MODE" = apply ]; then
-    ln -s "$SRC" "$dest" && act "$dest → $SRC ($why)"
-  else
-    act "$dest → $SRC (seria criado) ($why)"
-  fi
+    if [ "$MODE" = apply ]; then
+      ln -s "$SRC" "$dest" && act "$dest → $SRC ($why)"
+    else
+      act "$dest → $SRC (seria criado) ($why)"
+    fi
+  done
 done
 
 hdr "3. Resultado"
 if [ "$MODE" = check ]; then
   FAIL=0
-  for i in "${!ROOTS[@]}"; do
-    dest="${ROOTS[$i]}/$SKILL_NAME"
-    [ "$(readlink -f "$dest" 2>/dev/null)" = "$SRC" ] || FAIL=1
+  for SRC in "${SKILLS[@]}"; do
+    for i in "${!ROOTS[@]}"; do
+      dest="${ROOTS[$i]}/$(basename "$SRC")"
+      [ "$(readlink -f "$dest" 2>/dev/null)" = "$SRC" ] || { FAIL=1; err "fora de conformidade: $dest"; }
+    done
   done
   [ "$FAIL" -eq 0 ] && ok "todos os roots em conformidade" || { err "há roots fora de conformidade"; exit 1; }
 else
