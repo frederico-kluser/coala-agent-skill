@@ -635,9 +635,14 @@ def stale_registration_links(root: str, skill_dir: str, old_names: list, keep: s
     memória antiga. (O registo certo — o do nome atual — é criado pelo install.)"""
     out_, keep = [], keep or os.path.basename(skill_dir)
     real = os.path.realpath(skill_dir)
+    seen = set()
     for d in (os.path.join(root, ".agents", "skills"), os.path.join(root, ".claude", "skills")):
         if not os.path.isdir(d):
             continue
+        real_d = os.path.realpath(d)          # .claude/skills pode ser symlink de .agents/skills (sem duplicar)
+        if real_d in seen:
+            continue
+        seen.add(real_d)
         for n in sorted(os.listdir(d)):
             link = os.path.join(d, n)
             if not os.path.islink(link) or n == keep:
