@@ -46,6 +46,11 @@ $INST doctor --project .                # 4. verificação completa (secção 5)
 
 `--no-sync` instala sem sincronizar (depois: `python3 .agents/<skill>/scripts/coala.py sync`).
 
+Opções restantes: `--name <p>` (nome da skill ≠ pasta) · `--git-policy ignore|track-dump` ·
+`--agents-md auto|skip|create` · `--no-register` (sem symlinks de registo) · `--force` (substitui geridos
+personalizados; fica `.bak-<timestamp>`) · `--allow-foreign` (coexistir com memória CoALA estrangeira) ·
+`--no-compat-link` (não deixar o symlink de compatibilidade do nome antigo).
+
 Recusas de segurança: raiz do sistema ou home; projeto com memória CoALA própria noutra topologia
 (ex.: ondokai — `--allow-foreign` para coexistir de propósito); segunda memória no mesmo projeto.
 Num projeto com a **versão antiga**, o `install` faz o `upgrade` (secção 7).
@@ -133,6 +138,10 @@ $INST upgrade --project <p>              # backup → nome novo (+ symlink do an
                                          # esquema e índice → sync (catálogo de código) → doctor
 $INST upgrade --all [--root ~/Projects] [--dry-run]
 ```
+
+O `upgrade` aceita também `--name <p>` (fixar/normalizar o nome da skill durante o arrumo) e
+`--no-compat-link` (sem symlink de compatibilidade). O `doctor` e o `list` aceitam `--json`
+(saída para tooling); nos restantes comandos o `--json` é erro de uso (exit 2).
 
 Nada é apagado: a base fica em `memory/backups/coala-pre-upgrade-<data>.sqlite`, ficheiros geridos
 personalizados em `.bak-<data>`, e o symlink `.agents/<antigo> → <novo>` mantém a funcionar os caminhos

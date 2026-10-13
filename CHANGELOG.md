@@ -14,3 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing is written here by hand: the section for each version is generated from the commit
 history when the release is cut (`oss-changelog.py --write`).
+
+While v3 is unreleased, what changes in it — research, measurements and known gaps — is recorded in
+[`references/pesquisa-2026-10.md`](references/pesquisa-2026-10.md).

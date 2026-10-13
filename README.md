@@ -27,7 +27,8 @@ Python standard library and SQLite FTS5 only: no pip, no network, no LLM calls.
 - **Code catalog** — symbols with `file:line` (exact for Python via `ast`, approximate by regex for
   other languages), one-hop references, and files ordered by how much they are referenced.
 - **CoALA memory** — episodic, semantic and procedural notes with provenance
-  (`owner` > `agent` > `untrusted`). Facts are superseded, never rewritten; nothing is deleted.
+  (`owner` > `agent` > `system` > `untrusted`; `system` = automation). Facts are superseded, never
+  rewritten; nothing is deleted except `forget --tag`, which erases for privacy.
 - **Freshness** — a note is anchored to the files it cites and warns when they change; `recall` and
   `map` re-sync on their own and only re-read what changed.
 - **Safe installer** — idempotent `install`, `doctor`, backup and restore, and an `upgrade` command
@@ -51,6 +52,10 @@ bash ~/Agent-Skills/coala-agent-skill/scripts/link-skill-global.sh             #
 `link-skill-global.sh` registers the two skills of this repository, by symlink, in the agent skill
 roots it finds on the machine (`~/.agents/skills`, `~/.claude/skills`, and others). `--check`
 verifies the links.
+
+To unregister a skill again, `scripts/unlink-skill-global.sh <skill-name> [--check|--dry-run]` removes
+its symlinks (they are moved aside, so the operation is reversible); real directories are never
+touched.
 
 ## Quick start
 
@@ -127,6 +132,17 @@ search is lexical only. The research, the measurements and the known gaps are in
   anchors, ingestion and import.
 - [`references/coala.md`](references/coala.md) — the CoALA model and how each part is implemented
   here.
+- [`references/template.md`](references/template.md) — anatomy of the per-project skill template and
+  how it derives from the reference implementation.
+- [`references/base-tecnica.md`](references/base-tecnica.md) +
+  [`references/fundamentacao-coala-sqlite.md`](references/fundamentacao-coala-sqlite.md) — the
+  original technical base (declared source material).
+- [`references/migrar.md`](references/migrar.md),
+  [`references/consolidacao-memoria-20260927.md`](references/consolidacao-memoria-20260927.md) and
+  [`references/consolidacao-conhecimento-20260927.md`](references/consolidacao-conhecimento-20260927.md)
+  — the history of the 2026-09 migrations.
+- [`references/consolidacao-sessao-2026-09-27.md`](references/consolidacao-sessao-2026-09-27.md) — a
+  session log from another project, ingested as memory material (not a migration).
 - [`references/pesquisa-2026-10.md`](references/pesquisa-2026-10.md) — the research and
   measurements behind v3.
 

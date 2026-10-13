@@ -19,7 +19,7 @@ Marcadores do template: `{{SKILL}}`, `{{PROJECT}}`, `{{ENGINE_VERSION}}`, `{{RUL
 `ingest.json`), `{{REFS}}` (ficheiros em `references/`, descrição = 1.º cabeçalho),
 `{{GIT_POLICY}}`, `{{INSTALLER}}`. O SKILL.md renderizado não tem datas → re-render idempotente.
 
-Secções da skill local (v3 — curta de propósito, ~75 linhas): contrato (a memória é o ponto de entrada; o
+Secções da skill local (v3 — curta de propósito, ~90 linhas): contrato (a memória é o ponto de entrada; o
 código é a verdade) · puxar por níveis (map → recall → search/symbols/refs → get → ficheiro) · aprender (só
 o que é durável, verificado e novo; `--key`; citar ficheiros) · regras de ouro · material do projeto ·
 manutenção · referências locais. O resto dos comandos está em `coala.py --help`: uma skill compacta é
@@ -34,16 +34,16 @@ missões cegas). O template generaliza-o para **Python 3 stdlib**, sem as partes
 | ondokai (Node + better-sqlite3) | Template genérico (Python stdlib) |
 |---|---|
 | `coala-engine.cjs` (`--dispatch/--skill/--domain/--search/--learn`) | `scripts/coala.py` (`recall/search/graph/add/supersede/ingest/…`) |
-| `schema-coala.sql` + `knowledge/SCHEMA-CoALA.md` | DDL no motor + `references/schema.md` (v2) |
+| `schema-coala.sql` + `knowledge/SCHEMA-CoALA.md` | DDL no motor + `references/schema.md` (v4) |
 | `knowledge/ondokai-memory.db` | `memory/coala.sqlite` (0700/0600, WAL) |
 | `knowledge/ondokai-memory.canonical.json` (dump só para diff) | `export --format jsonl` → `memory/coala.canonical.jsonl` (política `track-dump`) |
 | `coala-check-updates.cjs` (frescura SQLite × git) | `doctor` → `ingest_sources` (sha256 por ficheiro + `git_commit`) |
 | `migrate-json-to-sqlite.cjs` | `import --from <base>` (preserva histórico) e `ingest` (material) |
 | "Esteira de recuperação progressiva" por camadas com orçamento | ciclo orientar (`recall --budget`) → recuperar (`search`/`graph`) |
 | "Regra de janela de contexto" (proibido ler a base/dump inteiros) | idem no SKILL.md gerado + portão de 48 KB |
-| `tests/*.test.cjs` | `coala.py --selftest` (76) + `coala-install.py --selftest` (27) |
+| `tests/*.test.cjs` | `coala.py --selftest` (80) + `coala-install.py --selftest` (27) |
 | proveniência Git por objeto (`hash_commit`, `source_paths`, `freshness`) | `source` + `ingest_sources.git_commit` + nota de proveniência por registo |
-| tabela de despacho (56 regras) + 39 habilidades — **router do monorepo** | fora do âmbito: a skill local é memória, não router |
+| tabela de despacho (56 regras) + 39 habilidades, à data da conversão (2026-09-24) — **router do monorepo** | fora do âmbito: a skill local é memória, não router |
 
 O ondokai **mantém** a sua topologia (`.agents/skills/ondokai-agent-skill`, Node) — veredito "não
 mexer": ~40 documentos, AGENTS.md/CLAUDE.md e `scripts/test-llm-prompt-paths.sh` citam esses caminhos. O

@@ -101,6 +101,9 @@ python3 scripts/coala-install.py --selftest  # installer: offline, temporary pro
 python3 -m py_compile scripts/*.py scripts/dev/*.py
 bash -n scripts/*.sh
 cmp scripts/coala.py .agents/coala-coala-agent-skill/scripts/coala.py   # vendored copy is exact
+cmp references/schema.md .agents/coala-coala-agent-skill/references/schema.md   # vendored schema is exact
+python3 scripts/coala.py --db .agents/coala-coala-agent-skill/memory/coala.sqlite sync   # build the self-hosted memory (offline)
+python3 scripts/coala-install.py doctor --project .   # self-hosted install: 0 failures
 ```
 
 Add or update a selftest case for every behavioural change; a bug fix should include a regression
@@ -119,8 +122,9 @@ refresh this repository's own copy with `python3 scripts/coala-install.py instal
    [pull request template](.github/PULL_REQUEST_TEMPLATE.md) checklist.
 3. **Link related issues** with closing keywords (`Closes #123`) so issues close automatically on
    merge.
-4. **Keep it green locally**: lint, format, and tests must pass before requesting review. The same
-   checks run in CI as required status checks.
+4. **Keep it green locally**: tests must pass (the two selftests; the same checks run in CI as
+   required status checks). This project defines no lint/format tooling — match the style of the
+   surrounding code instead.
 5. **Review**: this is a single-maintainer project ([CODEOWNERS](CODEOWNERS)). The maintainer
    reviews every pull request, and the `build` status check must pass.
 6. **Squash and merge only.** Maintainers merge with the squash strategy and delete the source

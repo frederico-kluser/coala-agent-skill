@@ -21,8 +21,9 @@ INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
 
 Python 3 stdlib + SQLite FTS5, sem pip, sem rede, zero chamadas a LLM.
 
-**Argumentos (quando invocada como comando):** a raiz do projeto; `--dry-run` só mostra o plano. Sem
-argumentos = o projeto do diretório atual.
+**Argumentos (quando invocada como comando):** a raiz do projeto como 1.º argumento (`.` para o
+diretório atual); `--dry-run` só mostra o plano. O CLI não tem default: `install` exige sempre
+`--project <raiz>`.
 
 ## Instalar (ou atualizar) num projeto
 
@@ -36,7 +37,7 @@ O `install` já corre o primeiro `sync`: ingere os documentos (`ingest.json`) e 
 Se o projeto tiver a versão antiga, o `install` faz o `upgrade` (ver `coala-upgrade-agent-skill`).
 
 Opções: `--name <p>` (nome ≠ pasta) · `--git-policy ignore|track-dump` · `--agents-md auto|skip|create` ·
-`--no-register` · `--no-sync` · `--force` (substitui geridos personalizados; fica `.bak`) · `--allow-foreign`.
+`--no-register` · `--no-sync` · `--force` (substitui geridos personalizados; fica `.bak-<timestamp>`) · `--allow-foreign`.
 
 ## O que fica no projeto
 
@@ -67,7 +68,7 @@ $COALA recall "<tarefa>" --budget 1500      # 1. pacote: notas por extenso + pon
 $COALA search "<termos>" · symbols <nome> · refs <ficheiro>   # 2. ponteiros · definição ficheiro:linha · vizinhos
 $COALA get <id> [--neighbors 1]             # 3. texto completo — e depois abre o ficheiro apontado
 $COALA add --type semantic --key <assunto> --content "…"      # aprender (durável, verificado, novo)
-$COALA sync · review · doctor · stats · backup · --help
+$COALA supersede <id> · sync · review · doctor · stats · backup · --help
 ```
 
 A memória é o ponto de **entrada**; o código é a verdade — a skill local diz ao agente para confirmar
@@ -91,15 +92,20 @@ com grep/leitura. O `recall`/`map` re-sincronizam sozinhos quando o projeto muda
 4. **Supersessão, nunca reescrita**; nada se apaga (exceto `forget --tag`, para privacidade).
 5. **Frescura**: notas ligadas aos ficheiros que citam avisam quando eles mudam; `sync` só relê o que mudou.
 6. **Idempotência**: reinstalar, re-sincronizar e reimportar sem mudanças é NO-OP. `--force` guarda
-   `.bak`; `restore` e `upgrade` fazem backup antes. Sem segredos na memória.
+   `.bak-<timestamp>`; `restore` e `upgrade` fazem backup antes. Sem segredos na memória.
 
 ## Outros comandos
 
 - `$INST list [--root ~/Projects]` — instalações (e quais estão na versão antiga).
 - `$INST upgrade --project <raiz> | --all [--dry-run]` — arrumar versões antigas.
 - Migrar registos entre bases: `$COALA import --from <base> …` ou `export --format jsonl` → `import --jsonl`.
+  O dump `export --format jsonl` mascara segredos (não é backup fiel — para migrar sem perdas usa `import --from`);
+  o `import --jsonl` recalcula o id por conteúdo quando o conteúdo do dump foi mascarado.
 - Esquecer (privacidade): `$COALA forget --tag <t> --dry-run` conta; sem `--dry-run` apaga de verdade.
-- Registar as skills deste repositório nos skill roots globais: `scripts/link-skill-global.sh [--check]`.
+  As fontes de ingestão dos registos apagados ficam marcadas como esquecidas e o `sync` comum não as re-ingere
+  (só `sync --full`, decisão humana).
+- Registar as skills deste repositório nos skill roots globais: `scripts/link-skill-global.sh [--check]` ·
+  desregistar: `scripts/unlink-skill-global.sh <nome> [--check|--dry-run]`.
 
 Erros: `Erro: <o quê> — Solução: <o que fazer>` em stderr · exit `0` ok · `1` operacional (inclui doctor
 com FAIL) · `2` uso inválido · `3` dependência/instalação em falta.
@@ -107,7 +113,7 @@ com FAIL) · `2` uso inválido · `3` dependência/instalação em falta.
 ## Testes
 
 ```bash
-python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 76 testes offline
+python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 80 testes offline
 python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # instalador: 27 testes offline
 ```
 
@@ -119,5 +125,6 @@ python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # 
 - `references/coala.md` — o modelo CoALA e como cada peça se materializa aqui.
 - `references/template.md` — anatomia da skill por projeto.
 - `references/base-tecnica.md` + `references/fundamentacao-coala-sqlite.md` — base técnica original (origem declarada).
-- `references/migrar.md`, `references/consolidacao-*.md` — histórico das migrações de 2026-09.
+- `references/migrar.md`, `references/consolidacao-memoria-20260927.md`, `references/consolidacao-conhecimento-20260927.md` — histórico das migrações de 2026-09.
+- `references/consolidacao-sessao-2026-09-27.md` — registo de sessão de OUTRO projeto, ingerido como material de memória (não é migração).
 - `skills/coala-upgrade-agent-skill/SKILL.md` — a variante que arruma projetos com a versão antiga.

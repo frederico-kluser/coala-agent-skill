@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
     --check)   MODE=check ;;
     --dry-run) MODE=dryrun ;;
     -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
-    *) echo "opção desconhecida: $1" >&2; exit 2 ;;
+    *) echo "Erro: opção desconhecida $1 — Solução: usa --check ou --dry-run" >&2; exit 2 ;;
   esac
   shift
 done
@@ -88,11 +88,9 @@ for SRC in "${SKILLS[@]}"; do
         act "$dest — link divergente seria movido ($why)"; continue
       fi
     elif [ -e "$dest" ]; then
-      if [ "$MODE" = apply ]; then
-        mkdir -p "$BAK_ROOT/$TS"; mv "$dest" "$BAK_ROOT/$TS/" && act "$dest — diretório real movido para backup"
-      else
-        act "$dest — diretório real seria movido ($why)"; continue
-      fi
+      # Alinhado com o unlink-skill-global.sh: diretório/ficheiro REAL nunca é movido para backup.
+      err "Erro: $dest é um diretório/ficheiro real — Solução: remove-o à mão se for mesmo para sair (nunca movo dados de skill para backup)"
+      FAIL=1; continue
     fi
     if [ "$MODE" = apply ]; then
       ln -s "$SRC" "$dest" && act "$dest → $SRC ($why)"
@@ -104,7 +102,6 @@ done
 
 hdr "3. Resultado"
 if [ "$MODE" = check ]; then
-  FAIL=0
   for SRC in "${SKILLS[@]}"; do
     for i in "${!ROOTS[@]}"; do
       dest="${ROOTS[$i]}/$(basename "$SRC")"
@@ -112,6 +109,8 @@ if [ "$MODE" = check ]; then
     done
   done
   [ "$FAIL" -eq 0 ] && ok "todos os roots em conformidade" || { err "há roots fora de conformidade"; exit 1; }
+elif [ "$FAIL" -ne 0 ]; then
+  err "há registos por resolver (ver ERR acima)"; exit 1
 else
   ok "concluído (modo: $MODE)"
 fi

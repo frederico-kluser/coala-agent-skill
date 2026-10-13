@@ -20,7 +20,7 @@ INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
 ```
 
 **Argumentos (quando invocada como comando):** a raiz do projeto, ou `--all` para todos os projetos da
-máquina; `--dry-run` só mostra o plano. Sem argumentos = o projeto do diretório atual.
+máquina; `--dry-run` só mostra o plano. O CLI não tem default: `upgrade` exige `--project <raiz>` ou `--all`.
 
 ## Passos
 

@@ -194,7 +194,8 @@ def engine_env() -> dict:
 
 def run_engine(engine: str, db: str, *argv, timeout: int = 1800):
     return subprocess.run([sys.executable, engine, "--db", db, *argv], capture_output=True,
-                          text=True, env=engine_env(), timeout=timeout)
+                          text=True, env=engine_env(), timeout=timeout,
+                          stdin=subprocess.DEVNULL)   # nunca herdar o stdin: um motor que o lesse ficaria pendurado
 
 
 def preflight() -> list:
@@ -334,17 +335,22 @@ def agents_block(skill: str) -> str:
             f"{BLOCK_END}\n")
 
 
+_BLOCK_PAIR = re.compile(re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END), re.S)
+
+
 def upsert_block(text: str, block: str) -> str:
-    if BLOCK_BEGIN in text and BLOCK_END in text:
-        a = text.index(BLOCK_BEGIN)
-        b = text.index(BLOCK_END) + len(BLOCK_END)
-        rest = text[b:]
-        if rest.startswith("\n"):
-            rest = rest[1:]
-        return text[:a] + block + rest
-    if text and not text.endswith("\n"):
-        text += "\n"
-    return text + ("\n" if text.strip() else "") + block
+    """Insere exatamente UM bloco gerido, de forma idempotente. Primeiro remove TODAS as ocorrências
+    anteriores — o bloco completo BEGIN…END (inclusive repetidos), um BEGIN órfão/truncado (até EOF) e um
+    END solto — para nunca deixar dois blocos convivendo nem um bloco mutilado no AGENTS.md/CLAUDE.md."""
+    text = _BLOCK_PAIR.sub("", text)                     # blocos completos (os repetidos também)
+    cut = text.find(BLOCK_BEGIN)                         # BEGIN sem END: bloco truncado → o resto é do bloco
+    if cut >= 0:
+        text = text[:cut]
+    text = text.replace(BLOCK_END, "")                   # END órfão sem BEGIN
+    text = text.rstrip("\n")
+    if not text.strip():
+        return block
+    return text + "\n\n" + block
 
 
 def agents_md_targets(root: str, mode: str) -> list:
@@ -935,14 +941,31 @@ def install_checks(root: str) -> tuple:
                 add("FAIL", "base versionada", f"{dbrel} está no índice do git",
                     f"git -C {root} rm --cached {dbrel}")
     for link, _t in registration_links(root, skill_dir):
-        okl = os.path.realpath(link) == os.path.realpath(skill_dir)
-        add("OK" if okl else "WARN", "registo para agentes", os.path.relpath(link, root)
-            + ("" if okl else " (em falta ou divergente)"),
-            None if okl else f"reinstala (sem --no-register): {INSTALLER_CMD} install --project {root}")
+        rel = os.path.relpath(link, root)
+        if not os.path.lexists(link):
+            add("WARN", "registo para agentes", f"{rel} em falta",
+                f"instala sem --no-register: {INSTALLER_CMD} install --project {root}")
+        elif os.path.realpath(link) != os.path.realpath(skill_dir):
+            add("FAIL", "registo para agentes",
+                f"{rel} não resolve para {skill}" + (" (symlink quebrado)" if not os.path.exists(link)
+                                                     else f" (aponta para {os.readlink(link)})"),
+                f"reinstala com --force: {INSTALLER_CMD} install --project {root}")
+        else:
+            add("OK", "registo para agentes", rel)
     targets = [n for n in ("AGENTS.md", "CLAUDE.md") if os.path.isfile(os.path.join(root, n))]
-    with_block = [n for n in targets if BLOCK_BEGIN.encode() in (read_bytes(os.path.join(root, n)) or b"")]
+    with_block, damaged = [], []
+    for n in targets:
+        data = (read_bytes(os.path.join(root, n)) or b"").decode("utf-8", "replace")
+        nb, ne = data.count(BLOCK_BEGIN), data.count(BLOCK_END)
+        if nb or ne:
+            with_block.append(n)
+        if nb > 1 or nb != ne:                           # bloco duplicado ou truncado
+            damaged.append((n, nb, ne))
     add("INFO", "bloco no AGENTS.md/CLAUDE.md", ", ".join(with_block) if with_block
         else ("ausente" if targets else "projeto sem AGENTS.md/CLAUDE.md (descoberta por symlinks)"))
+    for n, nb, ne in damaged:
+        add("FAIL", f"bloco gerido em {n}", f"{nb}× BEGIN × {ne}× END — bloco duplicado ou truncado",
+            f"repara (reescreve um único bloco): {INSTALLER_CMD} install --project {root}")
     foreign = foreign_coala(root)
     if foreign:
         add("INFO", "memória CoALA própria (outra topologia)", os.path.relpath(foreign[0], root))
@@ -950,7 +973,7 @@ def install_checks(root: str) -> tuple:
 
 
 def cmd_doctor(args) -> int:
-    root = os.path.realpath(os.path.expanduser(args.project))
+    root = project_root_arg(args.project)                # raiz inválida → erro de uso (exit 2), não exit 3
     skill_dir, checks = install_checks(root)
     db = os.path.join(skill_dir, *E.DB_SUBPATH)
     r = run_engine(os.path.join(skill_dir, "scripts", "coala.py"), db, "--json", "doctor")
@@ -1083,7 +1106,7 @@ def run_selftest() -> int:
             fh.write("@AGENTS.md\n")
         has_git = bool(shutil.which("git"))
         if has_git:
-            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "init", "-q", root], check=True, stdin=subprocess.DEVNULL)
         skill = "meu-projeto-x" + SUFFIX
         sdir = os.path.join(root, ".agents", skill)
 
@@ -1117,7 +1140,7 @@ def run_selftest() -> int:
               and read_bytes(os.path.join(root, "CLAUDE.md")) == b"@AGENTS.md\n")
         if has_git:
             ig = subprocess.run(["git", "-C", root, "check-ignore", "-q",
-                                 os.path.relpath(db, root)]).returncode == 0
+                                 os.path.relpath(db, root)], stdin=subprocess.DEVNULL).returncode == 0
             check("09 git ignora memory/coala.sqlite (política ignore)", ig)
         else:
             check("09 git ausente — verificação de .gitignore ignorada", True)
@@ -1244,7 +1267,7 @@ def run_selftest() -> int:
         leg = make_legacy("legado-um", old1)
         before = _snapshot(leg)
         _c, plan = _capture(cmd_upgrade, _A(project=leg, dry_run=True, no_sync=False))
-        check("20 upgrade --dry-run mostra o plano e não escreve nada",
+        check("19 upgrade --dry-run mostra o plano e não escreve nada",
               _snapshot(leg) == before and "PLANO" in plan and f"renomear .agents/{old1}" in plan
               and "symlink de compatibilidade" in plan, plan[-300:])
 
@@ -1252,7 +1275,7 @@ def run_selftest() -> int:
         nd = os.path.join(leg, ".agents", new1)
         ndb = os.path.join(nd, "memory", "coala.sqlite")
         man1 = load_manifest(nd)
-        check("21 upgrade renomeia para <projeto>-coala-agent-skill e põe motor, SKILL.md e manifesto atuais",
+        check("20 upgrade renomeia para <projeto>-coala-agent-skill e põe motor, SKILL.md e manifesto atuais",
               os.path.isdir(nd) and not os.path.islink(nd) and man1.get("skill") == new1
               and man1["engine"]["version"] == E.ENGINE_VERSION
               and read_bytes(os.path.join(nd, "scripts", "coala.py")) == read_bytes(ENGINE_SRC)
@@ -1264,20 +1287,21 @@ def run_selftest() -> int:
         sym = c.execute("SELECT path FROM symbols WHERE name='correr_memoria'").fetchall()
         c.close()
         baks = glob.glob(os.path.join(nd, "memory", "backups", "coala-pre-upgrade-*.sqlite"))
-        check("22 a memória antiga fica intacta (backup feito), migrada para o esquema atual e com o código catalogado",
+        check("21 a memória antiga fica intacta (backup feito), migrada para o esquema atual e com o código catalogado",
               kept == [("DECISAO antiga: o deploy usa wrangler.", "note")] and uv == E.SCHEMA_VERSION
               and "chunks_fts" not in tabs and "chunks_idx" in tabs and sym == [("tool.py",)] and len(baks) == 1,
               f"{kept} uv={uv} sym={sym} baks={len(baks)}")
         compat = os.path.join(leg, ".agents", old1)
         r = subprocess.run([sys.executable, os.path.join(compat, "scripts", "coala.py"), "--json", "search",
-                            "deploy wrangler"], capture_output=True, text=True, env=engine_env(), cwd=leg, timeout=120)
+                            "deploy wrangler"], capture_output=True, text=True, env=engine_env(), cwd=leg,
+                           timeout=120, stdin=subprocess.DEVNULL)
         hit = (json.loads(r.stdout or "{}").get("results") or [{}])[0]
-        check("23 o caminho antigo continua a funcionar (symlink de compatibilidade) e não é uma 2.ª memória",
+        check("22 o caminho antigo continua a funcionar (symlink de compatibilidade) e não é uma 2.ª memória",
               os.path.islink(compat) and os.readlink(compat) == new1 and r.returncode == 0
               and hit.get("key") == "deploy" and installed_skills(leg) == [nd], r.stderr[-200:])
         sk = os.path.join(leg, ".agents", "skills")
         ag = read_text(os.path.join(leg, "AGENTS.md"))
-        check("24 registos e AGENTS.md arrumados: links com o nome novo, caminhos trocados, o resto intocado",
+        check("23 registos e AGENTS.md arrumados: links com o nome novo, caminhos trocados, o resto intocado",
               sorted(os.listdir(sk)) == [new1] and sorted(os.listdir(os.path.join(leg, ".claude", "skills"))) == [new1]
               and f"`python3 .agents/{new1}/scripts/coala.py`" in ag and f"O pacote chama-se {old1}." in ag
               and ag.count(BLOCK_BEGIN) == 1 and "bloco antigo" not in ag and "recall" in ag,
@@ -1285,7 +1309,7 @@ def run_selftest() -> int:
         _c, dj = _capture(cmd_doctor, _A(project=leg, json=True))
         d20 = json.loads(dj)
         _c, again = _capture(cmd_upgrade, _A(project=leg, no_sync=False))
-        check("25 depois do upgrade: doctor sem falhas; repetir o upgrade é NO-OP",
+        check("24 depois do upgrade: doctor sem falhas; repetir o upgrade é NO-OP",
               d20["fails"] == 0 and "já está na versão atual" in again and "NO-OP" in again
               and len(glob.glob(os.path.join(nd, "memory", "backups", "*.sqlite"))) == 1,
               str([c_ for c_ in d20["checks"] if c_["level"] == "FAIL"]) + again[-200:])
@@ -1295,7 +1319,7 @@ def run_selftest() -> int:
                            project="cloudx-agent-skill")
         _c, o9 = _capture(cmd_install, _A(project=leg2))
         nd2 = os.path.join(leg2, ".agents", "cloudx" + SUFFIX)
-        check("26 `install` num projeto com a versão antiga faz o upgrade; `x-agent-skill` → `x-coala-agent-skill`",
+        check("25 `install` num projeto com a versão antiga faz o upgrade; `x-agent-skill` → `x-coala-agent-skill`",
               os.path.isdir(nd2) and "versão antiga" in o9 and load_manifest(nd2).get("project") == "cloudx-agent-skill"
               and os.readlink(os.path.join(leg2, ".agents", "cloudx-agent-skill")) == "cloudx" + SUFFIX
               and skill_dirname("coala-agent-skill") == "coala" + SUFFIX and skill_dirname("x") == "x" + SUFFIX
@@ -1312,15 +1336,15 @@ def run_selftest() -> int:
         _c, o11 = _capture(cmd_upgrade, _A(all=True, root=[many]))
         _c, o12 = _capture(cmd_list, _A(root=[many], json=True))
         lst2 = json.loads(o12)["installations"]
-        check("27 upgrade --all: dry-run não escreve; arruma só os antigos; `list` mostra todos em dia",
+        check("26 upgrade --all: dry-run não escreve; arruma só os antigos; `list` mostra todos em dia",
               untouched and "plano" in o10 and "em dia" in o10 and "arrumado" in o11
               and sorted(i["skill"] for i in lst2) == ["legado-tres" + SUFFIX, new1]
               and not any(i["needs_upgrade"] for i in lst2), o11[-300:])
     except Exception as exc:  # pragma: no cover
-        check("erro inesperado no selftest", False, repr(exc))
+        check("28 erro inesperado no selftest (extra — só aparece em falha)", False, repr(exc))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        check("28 limpeza completa (nada fica no disco)", not os.path.exists(tmp))
+        check("27 limpeza completa (nada fica no disco)", not os.path.exists(tmp))
     passed = sum(1 for _, ok in results if ok)
     print(f"\nSELFTEST: {passed}/{len(results)} PASS" + ("" if passed == len(results) else " — HÁ FALHAS"))
     return 0 if passed == len(results) else 1
@@ -1330,6 +1354,13 @@ def run_selftest() -> int:
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError(f"uso inválido ({message})", "executa `coala-install.py --help`")
+
+
+class _RejectJson(argparse.Action):
+    """`--json` só vale em doctor/list. Nos restantes comandos é ERRO DE USO — nunca ignorado em silêncio."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        raise UsageError("--json não vale neste comando", "usa `doctor --json` ou `list --json`")
 
 
 def build_parser():
@@ -1355,6 +1386,7 @@ def build_parser():
     sp.add_argument("--no-compat-link", dest="no_compat_link", action="store_true", help=argparse.SUPPRESS)
     sp.add_argument("--allow-foreign", dest="allow_foreign", action="store_true",
                     help="instala mesmo havendo memória CoALA própria noutra topologia")
+    sp.add_argument("--json", action=_RejectJson, nargs=0, help=argparse.SUPPRESS)
     sp.set_defaults(func=cmd_install)
     sp = sub.add_parser("upgrade", help="arruma projetos com a versão antiga: nome <projeto>-coala-agent-skill,"
                                         " motor v3, índice BM25F, catálogo de código (com backup; idempotente)")
@@ -1370,26 +1402,26 @@ def build_parser():
                     help="não deixar o symlink do nome antigo para a pasta nova")
     sp.add_argument("--force", action="store_true", help="repõe os ficheiros geridos mesmo se já está em dia")
     sp.add_argument("--dry-run", dest="dry_run", action="store_true", help="mostra o plano sem escrever")
+    sp.add_argument("--json", action=_RejectJson, nargs=0, help=argparse.SUPPRESS)
     sp.set_defaults(func=cmd_upgrade)
     sp = sub.add_parser("doctor", help="valida instalação + base (esquema, FTS5, integridade, frescura)")
     sp.add_argument("--project", required=True, help="raiz do projeto")
+    sp.add_argument("--json", action="store_true", help="saída JSON (para tooling)")
     sp.set_defaults(func=cmd_doctor)
     sp = sub.add_parser("list", help="lista as memórias locais instaladas")
     sp.add_argument("--root", action="append", default=None,
                     help=f"pasta de projetos (repetível; predef: {', '.join(DEFAULT_ROOTS)})")
+    sp.add_argument("--json", action="store_true", help="saída JSON (para tooling)")
     sp.set_defaults(func=cmd_list)
     return p
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    json_mode = "--json" in argv
-    argv = [a for a in argv if a != "--json"]
     if "--selftest" in argv:
         return run_selftest()
     parser = build_parser()
     args = parser.parse_args(argv)
-    args.json = json_mode
     if not getattr(args, "cmd", None):
         parser.print_help()
         raise UsageError("nenhum comando indicado", "usa `install`, `upgrade`, `doctor`, `list` ou `--selftest`")

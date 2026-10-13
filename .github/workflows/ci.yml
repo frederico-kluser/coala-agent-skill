@@ -66,6 +66,18 @@ jobs:
       - name: Motor vendorizado é cópia exata
         run: cmp scripts/coala.py .agents/coala-coala-agent-skill/scripts/coala.py
 
+      # O schema.md gerido na instalação self-hosted também é uma cópia exata.
+      - name: Schema vendorizado é cópia exata
+        run: cmp references/schema.md .agents/coala-coala-agent-skill/references/schema.md
+
+      # A instalação self-hosted deste repositório tem de estar saudável (0 falhas). A base não vai
+      # para o git (política `ignore`), por isso o `sync` cria-a primeiro: ingere os documentos do
+      # `ingest.json` e cataloga o código — offline e determinístico.
+      - name: Doctor da instalação self-hosted
+        run: |
+          python scripts/coala.py --db .agents/coala-coala-agent-skill/memory/coala.sqlite sync
+          python scripts/coala-install.py doctor --project .
+
   # Nome ESTÁVEL → é este o `context` do required status check.
   build:
     name: build

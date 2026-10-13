@@ -1,9 +1,14 @@
 {
-  "_doc": "Fontes do material do projeto para `coala.py ingest`. mode: markdown|text|whole|pdf · type: episodic|semantic|procedural · origin: owner|agent|untrusted|system · tags aceitam {stem} {name} {dir} {rule}. Primeira regra que apanha um ficheiro ganha. Ver references/instalar.md da coala-agent-skill.",
+  "_doc": "Fontes do material do projeto para `coala.py sync`. mode: markdown|text|whole|pdf · type: episodic|semantic|procedural · origin: owner|agent|untrusted|system · tags aceitam {stem} {name} {dir} {rule}. Primeira regra que apanha um ficheiro ganha. `code` configura o catálogo de código (enabled/include/exclude; opcional). Ver references/instalar.md da coala-agent-skill.",
   "version": 1,
   "key_prefix": "proj",
   "path_prefix": "",
   "exclude": [],
+  "code": {
+    "enabled": true,
+    "include": [],
+    "exclude": []
+  },
   "rules": [
     {
       "name": "sessao",
