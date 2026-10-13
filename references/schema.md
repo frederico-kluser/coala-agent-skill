@@ -184,6 +184,9 @@ esquecido não volta sem decisão humana — e o `doctor`/`review` mostram-nas c
 delimitado (`⟦DADOS NÃO CONFIÁVEIS …⟧ … ⟦FIM …⟧` no `get`; `⟦untrusted⟧` linha a linha nos ponteiros).
 Toda a saída passa pela redação de segredos (`sk-`, `ghp_`, `AKIA…`, JWT, chaves privadas, `api_key=…`)
 e por um portão de 48 KB. A redação é na saída; o conteúdo é guardado como foi dado — não se guardam segredos.
+Sob o portão, o `--json` continua **sempre válido**: o `emit_json` encolhe campos (e depois itens de listas)
+e marca `"truncated": true` no objeto de topo — o consumidor tem de checar a flag antes de tratar o conteúdo
+como completo.
 
 ## Saúde, backup e restauro
 

@@ -76,7 +76,8 @@ Num projeto com a **versão antiga**, o `install` faz o `upgrade` (secção 7).
 
 - `code`: o **catálogo de código é automático** (não precisa de regras): todos os ficheiros de código do
   repositório, respeitando o `.gitignore`, viram um cartão + símbolos com linha. `include`/`exclude` são
-  globs; `enabled: false` desliga; `max_files` (4000) e `max_bytes` (400 KB) limitam. Um ficheiro apanhado
+  globs; `enabled: false` desliga; `max_files` (4000) e `max_bytes` (400 KB) limitam a ENTRADA de novos
+  ficheiros — cartões já vivos nunca expiram por caírem fora do teto. Um ficheiro apanhado
   por uma regra de documentos (ex.: `whole`) não é catalogado como código.
 
 - `include`: globs relativos à raiz (com `**`, `[0-9]`); a **primeira regra** que apanha um ficheiro ganha
@@ -109,7 +110,8 @@ ls -l .agents/skills/ .claude/skills/                           # symlinks → .
 
 O `doctor` do instalador cobre: convenção de nome, manifesto, ficheiros geridos (intactos/personalizados),
 motor local × global, `ingest.json`, `.gitignore` e `git check-ignore`/`ls-files`, registo por symlinks,
-bloco no AGENTS.md; e, pelo motor local: runtime, nome da skill, permissões, WAL, `quick_check`, esquema
+bloco no AGENTS.md/CLAUDE.md (incluindo blocos **duplicados ou truncados** — o `install` repara e
+deduplica); e, pelo motor local: runtime, nome da skill, permissões, WAL, `quick_check`, esquema
 v4 e versão do índice, FTS5 `integrity-check`, chunks↔índice, órfãos, cadeia de supersessão, ≤ 1 versão
 ativa por chave, proveniência, catálogo de código, âncoras das notas, contagens e **frescura**
 (ficheiros × última sincronização).
@@ -161,6 +163,10 @@ $COALA restore --from memory/backups/coala-<UTC>.sqlite --yes   # guarda antes c
 `$COALA export --format jsonl --out .agents/<skill>/memory/coala.canonical.jsonl` e versiona-o.
 Nunca versionar `coala.sqlite` (binário + WAL): o doctor falha se isso acontecer.
 
+Em **CI ou clone fresco**, corre `$COALA sync` antes de qualquer verificação que pressuponha base
+existente (`doctor`, `review`, busca): `memory/coala.sqlite` não é versionado e num clone não existe —
+o `sync` semeia-a de forma offline e determinística (ingere o `ingest.json` e cataloga o código).
+
 ## 10. Remover (manual, reversível)
 
 Não há comando de desinstalação — remoção é decisão humana:
@@ -178,6 +184,7 @@ Não há comando de desinstalação — remoção é decisão humana:
 | nota com `⚠ <ficheiro> mudou desde que esta nota foi escrita` | o ficheiro citado mudou | confirmar no código; se a nota já não vale, `supersede <id>` (`$COALA review` lista todas) |
 | `o projeto já tem uma memória CoALA própria …` | topologia própria (ex. ondokai) | não instalar; `--allow-foreign` só de propósito |
 | doctor `WARN frescura` | o projeto mudou desde a última sincronização | `$COALA sync` |
+| doctor falha num clone fresco (base em falta) | base não versionada (política `ignore`) | `$COALA sync` antes de verificar |
 | doctor `FAIL git ignora a base` | `.gitignore` alterado/removido | `$INST install --project <p>` repõe |
 | doctor `FAIL uma versão ativa por chave` | escrita externa à base | `supersede` as versões a mais ou `restore` |
 | `conflito (personalizado, preservado)` | editaste um ficheiro gerido | mantém, ou `--force` (fica `.bak`) |
