@@ -1,15 +1,15 @@
 ---
 name: coala-coala-agent-skill
-description: "Memória e catálogo CoALA/SQLite LOCAIS do projeto coala-agent-skill — o que já se decidiu, como se faz aqui e ONDE está cada coisa: notas (decisões, factos, procedimentos), documentos ingeridos e mapa do código (símbolos com ficheiro:linha), puxados por níveis (map → recall → search/symbols → get) em vez de despejados no contexto. Use SEMPRE que trabalhar em coala-agent-skill: no início de uma tarefa não trivial para recuperar contexto, quando precisar de 'o que sabemos sobre…', 'porque decidimos…', 'como se faz isto aqui', 'onde está definido…', 'que ficheiros usam…', e no fim para registar o que for durável e verificado. Não usar para segredos nem para estado volátil da tarefa."
+description: "Memória e catálogo CoALA/SQLite LOCAIS do projeto coala — o que já se decidiu, como se faz aqui e ONDE está cada coisa: notas (decisões, factos, procedimentos), documentos ingeridos e mapa do código (símbolos com ficheiro:linha), puxados por níveis (map → recall → search/symbols → get) em vez de despejados no contexto. Use SEMPRE que trabalhar em coala: no início de uma tarefa não trivial para recuperar contexto, quando precisar de 'o que sabemos sobre…', 'porque decidimos…', 'como se faz isto aqui', 'onde está definido…', 'que ficheiros usam…', e no fim para registar o que for durável e verificado. Não usar para segredos nem para estado volátil da tarefa."
 metadata:
   type: coala-project-memory
   technique: coala
-  project: coala-agent-skill
+  project: coala
   engine: "coala.py v3.0.0 (Python 3 stdlib)"
   managed-by: coala-agent-skill
 ---
 
-# Memória e catálogo CoALA — coala-agent-skill
+# Memória e catálogo CoALA — coala
 
 Tudo o que este projeto sabe sobre si próprio vive em `memory/coala.sqlite` (local, só deste projeto) e
 é consultado por um comando — nunca abrindo a base nem um dump:
