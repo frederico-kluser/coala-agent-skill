@@ -17,9 +17,9 @@ LLM atuais — daí a sua adoção como esqueleto deste motor de memória.
 
 | Memória | Conteúdo | Natureza | Materialização aqui (por projeto) |
 |---|---|---|---|
-| **Working Memory** | o que o agente está a "pensar" agora | transitória, contexto ativo | `recall` → excertos orçamentados colados no prompt |
+| **Working Memory** | o que o agente está a "pensar" agora | transitória, contexto ativo | `recall` → pacote sob um teto de tokens: notas por extenso + ponteiros para documentos e código |
 | **Memória Episódica** | experiências passadas, eventos, resultados | temporalmente ancorada | `memory_entries` (`episodic`) com `recorded_at`/`source` |
-| **Memória Semântica** | factos sobre o mundo, abstraídos das experiências | atemporal | `memory_entries` (`semantic`) + supersessão/bitemporalidade + material ingerido |
+| **Memória Semântica** | factos sobre o mundo, abstraídos das experiências | atemporal | `memory_entries` (`semantic`) + supersessão/bitemporalidade + documentos ingeridos (`kind=doc`) + cartões de código (`kind=code`) |
 | **Memória Procedimental** | *como* fazer coisas: regras, skills, código, contratos | executável | `memory_entries` (`procedural`) + a própria skill local (`SKILL.md`, `scripts/`) |
 
 Duas consequências práticas desta separação:
@@ -37,8 +37,9 @@ No CoALA, o agente escolhe ações num espaço estruturado:
 
 - **Ações internas** (sobre a própria memória):
   - **Reasoning** — gerar pensamentos/decisões a partir da working memory (o LLM);
-  - **Retrieval** — consultar memória de longo prazo e popular a working memory (`recall`, `search`, `graph`);
-  - **Learning** — consolidar informação nova na memória de longo prazo (`add`, `supersede`, `ingest`).
+  - **Retrieval** — consultar memória de longo prazo e popular a working memory, por níveis
+    (`map` → `recall` → `search`/`symbols`/`refs` → `get`);
+  - **Learning** — consolidar informação nova na memória de longo prazo (`add`, `supersede`, `sync`, `review`).
 - **Ações externas** (grounding): digitais (terminal, APIs, bases de dados), dialógicas (humanos,
   outros agentes) e físicas (robótica).
 
@@ -54,7 +55,7 @@ execução, com as observações a voltar à working memory. Na skill local isto
   global eram PDFs de um único projeto e dominavam qualquer consulta sem `--tags`.
 - **Ciclo de vida alinhado**: a memória nasce, é migrada, copiada e arquivada com o projeto; a
   frescura compara o material do próprio repositório (`ingest.json` × `ingest_sources`, sha256 + commit).
-- **Segurança**: a base fica em `.agents/<projeto>-coala-memory-agent-skill/memory/` (0700/0600),
+- **Segurança**: a base fica em `.agents/<projeto>-coala-agent-skill/memory/` (0700/0600),
   ignorada pelo git por predefinição — detalhes de infraestrutura não vão para remotos.
 
 ## Padrões que materializamos (Letta/MemGPT, OpenClaw, LANTERN)
@@ -69,23 +70,25 @@ execução, com as observações a voltar à working memory. Na skill local isto
   Adotamos: o formato **Agent Skill** (`SKILL.md` + `references/` + `scripts/`), a taxonomia de
   proveniência, a supersessão por chave e o fallback vetorial sem falhas.
 - **LANTERN** — escrita determinística sem chamadas ao LLM e fusão ordinal RRF em SQLite. Adotamos:
-  a ingestão do material do projeto é extrativa e determinística (zero LLM), e a busca funde BM25 +
-  vetor por RRF (k = 60).
+  a ingestão do material do projeto é extrativa e determinística (zero LLM). A fusão BM25 + vetor por RRF
+  das v1–2 **saiu na v3**: o canal vetorial (hashing-256, não neuronal) foi medido e degradava o BM25 —
+  hoje a busca é um só canal BM25F (`pesquisa-2026-10.md` §3).
 
 ## Por que SQLite (e por que este esquema)
 
 - **Local, durável, zero-dependências**: um ficheiro WAL, transações ACID, Python stdlib.
-- **FTS5 + extensões**: ranking BM25 nativo e (se existir) `sqlite-vec` para kNN — híbrido real
-  sem servidor de vetores.
+- **FTS5**: ranking BM25 nativo com pesos por coluna (BM25F: título, texto, identificadores,
+  metadados) e `snippet()` para os excertos — sem servidor nem extensões.
 - **SQL é bastante "cognitivo"**: CTEs recursivas fazem travessia de grafo (entidades/relações);
-  funções de janela fazem fusão RRF; CHECK constraints guardam a ontologia de tipos de memória.
+  CHECK constraints guardam a ontologia de tipos de memória; o catálogo de código são três tabelas.
 - Padrão da indústria de agentes persistentes (Letta/MemGPT, OpenClaw) — transferível e auditável.
 
 ## Leitura crítica (limites)
 
 - CoALA é um *framework descritivo*, não uma receita de implementação: as escolhas de ranking,
   orçamento, supersessão e expiração são nossas e estão documentadas em `schema.md`.
-- O fallback vetorial (hashing de unigramas+bigramas) aproxima semelhança léxico-semântica;
-  para semantização real, ligar `sqlite-vec` com embeddings externos mantém o contrato.
+- A busca é só léxica: sinónimos e paráfrases distantes não casam. A resposta é o agente reformular e
+  repetir a busca (é o que a evidência mostra funcionar), não um canal de embeddings — ver
+  `pesquisa-2026-10.md` §4 e §6 para o que ficou por provar.
 - Memória persistente amplifica erros: daí `origin_class` + proveniência + supersessão obrigatória
   para atualizações, e redação de segredos em toda a saída.

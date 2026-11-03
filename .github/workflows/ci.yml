@@ -1,0 +1,96 @@
+# =============================================================================
+# CI — coala-agent-skill (frederico-kluser/coala-agent-skill)
+#
+# Corre os testes offline do motor e do instalador (só stdlib, sem rede) na
+# versão mínima suportada do Python e na mais recente.
+#
+# Actions fixadas por SHA (`oss-pin-actions.sh` da skill opensource-project).
+# O job agregador `build` tem nome ESTÁVEL: é o `context` exigido em
+# .github/rulesets/regras-main.json.
+# =============================================================================
+
+name: CI
+
+on:
+  push:
+    branches:
+      - "master"
+  pull_request:
+  workflow_dispatch:
+
+# Privilégio mínimo: o CI só precisa de ler o repositório.
+permissions:
+  contents: read
+
+# Evita corridas duplicadas e desperdiçadas no mesmo PR/ramo.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Mínimo suportado. O 3.8 só tem builds até ao ubuntu-24.04, por isso o runner é fixo.
+          - os: ubuntu-24.04
+            python-version: "3.8"
+          - os: ubuntu-latest
+            python-version: "3.14"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sintaxe (Python e shell)
+        run: |
+          python -m py_compile scripts/coala.py scripts/coala-install.py scripts/dev/retrieval-bench.py
+          bash -n scripts/link-skill-global.sh
+          bash -n scripts/unlink-skill-global.sh
+
+      - name: Motor — selftest offline
+        run: python scripts/coala.py --selftest
+
+      - name: Instalador — selftest offline
+        run: python scripts/coala-install.py --selftest
+
+      # Cada projeto recebe uma cópia EXATA do motor; a deste repositório não pode divergir.
+      - name: Motor vendorizado é cópia exata
+        run: cmp scripts/coala.py .agents/coala-coala-agent-skill/scripts/coala.py
+
+      # O schema.md gerido na instalação self-hosted também é uma cópia exata.
+      - name: Schema vendorizado é cópia exata
+        run: cmp references/schema.md .agents/coala-coala-agent-skill/references/schema.md
+
+      # A instalação self-hosted deste repositório tem de estar saudável (0 falhas). A base não vai
+      # para o git (política `ignore`), por isso o `sync` cria-a primeiro: ingere os documentos do
+      # `ingest.json` e cataloga o código — offline e determinístico.
+      - name: Doctor da instalação self-hosted
+        run: |
+          python scripts/coala.py --db .agents/coala-coala-agent-skill/memory/coala.sqlite sync
+          python scripts/coala-install.py doctor --project .
+
+  # Nome ESTÁVEL → é este o `context` do required status check.
+  build:
+    name: build
+    needs: [test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Falha se alguma perna da matriz falhou
+        if: needs.test.result != 'success'
+        run: |
+          echo "::error::Houve pernas da matriz com falha — ver o job 'test'"
+          exit 1
+
+      - name: Sumário
+        run: echo "### CI ✅ — motor e instalador" >> "$GITHUB_STEP_SUMMARY"

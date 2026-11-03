@@ -1,0 +1,6 @@
+# CODEOWNERS — coala-agent-skill
+#
+# Single-maintainer repository: every path is owned by the maintainer.
+# The last matching pattern wins; add more specific rules below when the team grows.
+
+*       @frederico-kluser

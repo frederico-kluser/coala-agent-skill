@@ -1,0 +1,1402 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CoALA v3 — antes e depois</title>
+<style>
+:root {
+  --background: oklch(0.97 0.005 260);
+  --foreground: oklch(0.18 0.02 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.02 260);
+  --primary: oklch(0.50 0.25 280);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.50 0.18 180);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.92 0.01 260);
+  --muted-foreground: oklch(0.40 0.02 260);
+  --accent: oklch(0.60 0.22 50);
+  --accent-foreground: oklch(0.18 0.02 260);
+  --destructive: oklch(0.50 0.25 25);
+  --destructive-foreground: oklch(1 0 0);
+  --success: oklch(0.45 0.20 150);
+  --success-foreground: oklch(1 0 0);
+  --warning: oklch(0.55 0.18 85);
+  --warning-foreground: oklch(0.18 0.02 260);
+  --border: oklch(0.88 0.01 260);
+  --input: oklch(0.92 0.01 260);
+  --ring: oklch(0.50 0.25 280);
+  --code-bg: oklch(0.92 0.01 260);
+
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  --font-display: ui-serif, Georgia, 'Times New Roman', serif;
+  --radius: 0.625rem;
+}
+
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: var(--font-sans);
+  background: var(--background);
+  color: var(--foreground);
+  line-height: 1.65;
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.container { max-width: 1080px; margin: 0 auto; padding: 64px 24px; }
+
+p { font-size: 0.95rem; max-width: 65ch; }
+p + p { margin-top: 12px; }
+.lead { color: var(--muted-foreground); margin-bottom: 24px; }
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+pre code { background: none; padding: 0; font-size: inherit; }
+
+/* ---------- header ---------- */
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+}
+header h1 {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 500;
+  margin: 8px 0 12px;
+  line-height: 1.2;
+  max-width: 24ch;
+}
+.pr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--muted-foreground);
+  margin: 8px 0 24px;
+}
+.pr-meta .additions { color: var(--success); }
+.pr-meta .deletions { color: var(--destructive); }
+.prompt-box {
+  background: var(--muted);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 24px;
+}
+.prompt-label {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  display: block;
+  margin-bottom: 4px;
+}
+.prompt-box p { font-size: 0.92rem; color: var(--muted-foreground); line-height: 1.55; max-width: 80ch; }
+
+/* ---------- tl;dr ---------- */
+.tldr {
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  max-width: 760px;
+  margin: 32px 0 0;
+}
+.tldr h3 {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--primary);
+  margin-bottom: 8px;
+}
+.tldr p { font-size: 0.95rem; line-height: 1.6; color: var(--muted-foreground); }
+
+/* ---------- stat cards ---------- */
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 16px;
+  margin: 32px 0;
+}
+.stat-card {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 20px;
+  text-align: center;
+  background: var(--card);
+}
+.stat-value {
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  font-weight: 500;
+  display: block;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.stat-value .from { color: var(--muted-foreground); }
+.stat-label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  margin-top: 4px;
+  display: block;
+}
+
+/* ---------- sections ---------- */
+section { margin-top: 80px; }
+.section-header {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin-bottom: 24px;
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--border);
+}
+.section-number {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--primary);
+}
+.section-header h2 { font-family: var(--font-display); font-size: 1.4rem; font-weight: 500; }
+h3.sub {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 500;
+  margin: 40px 0 12px;
+}
+
+/* ---------- tables ---------- */
+.table-wrap { overflow-x: auto; margin: 16px 0; }
+table.cmp {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--card);
+}
+.cmp th, .cmp td {
+  padding: 13px 18px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.cmp tr:last-child td { border-bottom: none; }
+.cmp th {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+.cmp th.after { color: var(--success); }
+.cmp td.what { font-weight: 600; white-space: nowrap; }
+.cmp td.before { color: var(--muted-foreground); }
+.cmp td.num { font-family: var(--font-mono); font-size: 0.85rem; white-space: nowrap; }
+.cmp td.bad { color: var(--destructive); font-weight: 600; }
+.cmp td.good { color: var(--success); font-weight: 600; }
+
+/* ---------- diagrams ---------- */
+.diagram-panel {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+  margin: 16px 0;
+  background: var(--card);
+}
+.diagram-panel svg { display: block; width: 100%; max-width: 720px; margin: 0 auto; }
+.diagram-title {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  display: block;
+  margin-bottom: 12px;
+}
+.diagram-title.before { color: var(--muted-foreground); }
+.diagram-title.after { color: var(--success); }
+.diagram-caption {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  display: block;
+  margin-top: 12px;
+  text-align: center;
+}
+
+/* ---------- bars ---------- */
+.bars { display: grid; gap: 12px; margin-top: 8px; }
+.bar-row { display: grid; grid-template-columns: 200px 1fr 52px; align-items: center; gap: 14px; }
+.bar-label { font-size: 0.85rem; line-height: 1.3; }
+.bar-track { background: var(--muted); border-radius: 6px; height: 22px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 6px; background: var(--muted-foreground); min-width: 3px; }
+.bar-fill.bad { background: var(--destructive); }
+.bar-fill.good { background: var(--success); }
+.bar-value { font-family: var(--font-mono); font-size: 0.85rem; font-weight: 600; text-align: right; }
+@media (max-width: 640px) {
+  .bar-row { grid-template-columns: 1fr 52px; }
+  .bar-label { grid-column: 1 / -1; }
+}
+
+/* ---------- before / after ---------- */
+.before-after { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+@media (max-width: 720px) { .before-after { grid-template-columns: 1fr; } }
+.ba-panel {
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+  min-width: 0;
+}
+.ba-panel.after { border-color: var(--success); }
+.ba-panel h4 {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 8px;
+}
+.ba-panel.before h4 { color: var(--muted-foreground); }
+.ba-panel.after h4 { color: var(--success); }
+.ba-panel p { font-size: 0.9rem; line-height: 1.55; color: var(--foreground); }
+.ba-panel pre {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.6;
+  overflow-x: auto;
+  color: var(--foreground);
+}
+.ba-panel pre .cm { color: var(--muted-foreground); }
+.ba-panel pre .hl { color: var(--primary); font-weight: 600; }
+
+/* ---------- topic cards ---------- */
+.topic-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+@media (max-width: 720px) { .topic-grid { grid-template-columns: 1fr; } }
+.topic {
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+}
+.topic h3 { font-family: var(--font-display); font-size: 1.1rem; font-weight: 500; margin-bottom: 10px; }
+.topic dl { display: grid; grid-template-columns: 58px 1fr; gap: 6px 12px; font-size: 0.88rem; line-height: 1.5; }
+.topic dt {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-top: 3px;
+  color: var(--muted-foreground);
+}
+.topic dt.now { color: var(--success); }
+.topic dd.was { color: var(--muted-foreground); }
+
+/* ---------- code ---------- */
+.code-panel {
+  background: var(--code-bg);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  overflow-x: auto;
+  margin: 16px 0;
+  border: 1.5px solid var(--border);
+}
+.code-label {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--muted-foreground);
+  display: block;
+  margin-bottom: 8px;
+}
+.code-panel pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--foreground);
+}
+.code-panel .kw { color: var(--primary); }
+.code-panel .cm { color: var(--muted-foreground); font-style: italic; }
+.code-panel .ok { color: var(--success); }
+.code-panel .wr { color: var(--accent); }
+
+/* ---------- levels ---------- */
+.levels { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; }
+.level {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  gap: 16px;
+  align-items: start;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 20px;
+}
+.level.l1 { margin-left: 24px; }
+.level.l2 { margin-left: 48px; }
+.level.l3 { margin-left: 72px; }
+.level.l4 { margin-left: 96px; border-color: var(--success); }
+@media (max-width: 720px) {
+  .level.l1, .level.l2, .level.l3, .level.l4 { margin-left: 0; }
+  .level { grid-template-columns: 34px 1fr; }
+  .level .level-cost { grid-column: 2; justify-self: start; }
+}
+.level-num {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--primary-foreground);
+  background: var(--primary);
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.level-cmd { font-family: var(--font-mono); font-size: 0.82rem; font-weight: 600; display: block; }
+.level-desc { font-size: 0.88rem; color: var(--muted-foreground); line-height: 1.5; display: block; margin-top: 2px; }
+.level-cost {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 3px 8px;
+  border-radius: calc(var(--radius) - 4px);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+/* ---------- commands ---------- */
+.cmd-card {
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  min-width: 0;
+}
+.cmd-card.new { border-color: var(--primary); }
+.cmd-card h3 { font-family: var(--font-mono); font-size: 0.95rem; font-weight: 600; margin-bottom: 4px; }
+.cmd-card .role {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--primary);
+  display: block;
+  margin-bottom: 10px;
+}
+.cmd-card p { font-size: 0.9rem; color: var(--muted-foreground); line-height: 1.55; }
+.cmd-card pre {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.6;
+  background: var(--code-bg);
+  border-radius: calc(var(--radius) - 2px);
+  padding: 12px 14px;
+  margin-top: 14px;
+  overflow-x: auto;
+}
+
+/* ---------- timeline ---------- */
+.milestones { display: flex; flex-direction: column; gap: 0; margin-top: 16px; }
+.milestone { display: grid; grid-template-columns: 72px 28px 1fr; gap: 0 18px; }
+.milestone .when {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  padding-top: 2px;
+}
+.milestone .dot-col { display: flex; flex-direction: column; align-items: center; }
+.milestone .dot {
+  width: 14px; height: 14px; border-radius: 50%;
+  background: var(--card);
+  border: 3px solid var(--primary);
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+.milestone .line { width: 2px; flex: 1; background: var(--border); margin: 4px 0; }
+.milestone:last-child .line { display: none; }
+.milestone .body { padding-bottom: 22px; }
+.milestone .body h3 { font-family: var(--font-display); font-size: 1.05rem; font-weight: 500; margin-bottom: 2px; }
+.milestone .body p { font-size: 0.88rem; color: var(--muted-foreground); max-width: 620px; }
+
+/* ---------- risk map + files ---------- */
+.risk-map { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 24px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 6px 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 20px;
+  text-decoration: none;
+  color: var(--foreground);
+}
+.chip .dot { width: 9px; height: 9px; border-radius: 50%; }
+.chip.attention {
+  background: color-mix(in oklab, var(--destructive) 8%, transparent);
+  border-color: color-mix(in oklab, var(--destructive) 40%, transparent);
+}
+.chip.attention .dot { background: var(--destructive); }
+.chip.medium {
+  background: color-mix(in oklab, var(--warning) 10%, transparent);
+  border-color: color-mix(in oklab, var(--warning) 30%, transparent);
+}
+.chip.medium .dot { background: var(--warning); }
+.chip.safe {
+  background: color-mix(in oklab, var(--success) 8%, transparent);
+  border-color: color-mix(in oklab, var(--success) 35%, transparent);
+}
+.chip.safe .dot { background: var(--success); }
+
+details.file {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  margin: 8px 0;
+  scroll-margin-top: 20px;
+}
+details.file summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 14px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+details.file summary::-webkit-details-marker { display: none; }
+details.file summary::after {
+  content: '+';
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--muted-foreground);
+  margin-left: auto;
+}
+details.file[open] summary::after { content: '\2212'; }
+.file-path { font-family: var(--font-mono); font-size: 0.82rem; font-weight: 600; }
+.file-stats { font-family: var(--font-mono); font-size: 0.72rem; }
+.file-stats .additions { color: var(--success); }
+.file-stats .deletions { color: var(--destructive); }
+.file-why { padding: 0 20px 16px; }
+.file-why p { font-size: 0.9rem; color: var(--muted-foreground); line-height: 1.55; }
+.file-why ul { margin: 8px 0 0 18px; font-size: 0.9rem; color: var(--muted-foreground); line-height: 1.55; }
+.file-badge {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 6px;
+  border-radius: calc(var(--radius) - 4px);
+}
+.file-badge.new { background: color-mix(in oklab, var(--success) 15%, transparent); color: var(--success); }
+.file-badge.mod { background: color-mix(in oklab, var(--warning) 15%, transparent); color: var(--warning); }
+.risk-tag {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 3px 8px;
+  border-radius: calc(var(--radius) - 4px);
+}
+.risk-tag.attention { background: color-mix(in oklab, var(--destructive) 12%, transparent); color: var(--destructive); }
+.risk-tag.medium { background: color-mix(in oklab, var(--warning) 12%, transparent); color: var(--warning); }
+.risk-tag.safe { background: color-mix(in oklab, var(--success) 12%, transparent); color: var(--success); }
+
+/* ---------- test list ---------- */
+.test-list { display: flex; flex-direction: column; gap: 8px; margin: 16px 0; }
+.test-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 18px;
+  font-size: 0.88rem;
+}
+.check {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border);
+  flex-shrink: 0;
+  position: relative;
+  margin-top: 2px;
+}
+.test-item.done .check { background: var(--success); border-color: var(--success); }
+.test-item.done .check::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border-right: 2px solid var(--card);
+  border-bottom: 2px solid var(--card);
+  transform: rotate(40deg);
+}
+.test-item.todo { border-style: dashed; }
+.test-item .tag-todo {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--warning);
+  margin-right: 6px;
+}
+
+/* ---------- callouts ---------- */
+.callout {
+  border-left: 3px solid var(--primary);
+  padding: 16px 24px;
+  margin: 12px 0;
+  background: var(--card);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.callout.warn { border-left-color: var(--warning); }
+.callout h3 { font-family: var(--font-display); font-size: 1.05rem; font-weight: 500; margin-bottom: 4px; }
+.callout p { font-size: 0.9rem; color: var(--muted-foreground); line-height: 1.55; max-width: 80ch; }
+
+.note { font-size: 0.85rem; color: var(--muted-foreground); margin-top: 12px; max-width: 80ch; }
+
+footer {
+  margin-top: 80px;
+  padding-top: 20px;
+  border-top: 1.5px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  line-height: 1.8;
+}
+
+/* ---------- svg classes ---------- */
+svg .box { fill: var(--card); stroke: var(--border); stroke-width: 1.5; }
+svg .box-new { fill: color-mix(in oklab, var(--primary) 8%, transparent); stroke: var(--primary); stroke-width: 1.5; }
+svg .box-bad { fill: color-mix(in oklab, var(--destructive) 8%, transparent); stroke: var(--destructive); stroke-width: 1.5; }
+svg .box-ok { fill: color-mix(in oklab, var(--success) 10%, transparent); stroke: var(--success); stroke-width: 1.5; }
+svg .t { font-family: var(--font-sans); font-size: 13px; font-weight: 600; fill: var(--foreground); }
+svg .s { font-family: var(--font-mono); font-size: 10.5px; fill: var(--muted-foreground); }
+svg .s-bad { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; fill: var(--destructive); }
+svg .s-ok { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; fill: var(--success); }
+svg .s-new { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; fill: var(--primary); }
+svg .m { font-family: var(--font-mono); font-size: 11px; font-weight: 600; fill: var(--foreground); }
+svg .e { stroke: var(--muted-foreground); stroke-width: 1.5; fill: none; }
+svg .e-bad { stroke: var(--destructive); stroke-width: 1.5; fill: none; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<header>
+  <span class="eyebrow">Explicador de mudança · coala-agent-skill · v2.1.0 → v3.0.0</span>
+  <h1>CoALA v3: de memória com busca híbrida a memória + catálogo de código</h1>
+  <div class="pr-meta">
+    <span>14 arquivos-fonte</span>
+    <span class="additions">+4.003</span>
+    <span class="deletions">−1.127</span>
+    <span>feat/v3-catalogo-de-codigo → master</span>
+    <span>motor 2.1.0 → 3.0.0 · esquema v3 → v4</span>
+    <span>2026-10-12</span>
+  </div>
+  <div class="prompt-box">
+    <span class="prompt-label">Pedido</span>
+    <p>Pesquisar se este é o melhor sistema para um agente ter acesso às informações de um projeto e puxá-las aos poucos, em vez de quebrá-las em várias agent skills. Ajustar o que não estiver correto depois de ler artigos acadêmicos. Criar dois comandos: um para injetar a skill num projeto e uma variante para arrumar projetos que têm a versão antiga. Em cada projeto, a skill deve ter a técnica (COALA) no nome.</p>
+  </div>
+</header>
+
+<div class="tldr">
+  <h3>Resumo</h3>
+  <p>A busca padrão da v2 era pior do que o BM25 sozinho: um canal vetorial "hashing-256", fundido com o BM25, derrubava o acerto no top 5 de 92% para 12%. A v3 tira esse canal, usa um único BM25 com pesos por campo, cataloga o código (símbolos com <code>arquivo:linha</code>) e entrega tudo por níveis. A skill local passa a se chamar <code>&lt;projeto&gt;-coala-agent-skill</code>, e um comando <code>upgrade</code> leva as instalações antigas para a versão nova sem perder registros.</p>
+</div>
+
+<div class="summary-strip">
+  <div class="stat-card">
+    <span class="stat-value"><span class="from">12%</span> → 95%</span>
+    <span class="stat-label">acerto no top 5 · pergunta natural</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-value"><span class="from">290</span> → 1–2 ms</span>
+    <span class="stat-label">latência por consulta</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-value"><span class="from">0</span> → 9.192</span>
+    <span class="stat-label">símbolos catalogados · projeto real</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-value">76 + 27</span>
+    <span class="stat-label">testes offline passando</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-value">41 de 43</span>
+    <span class="stat-label">instalações ainda na versão antiga</span>
+  </div>
+</div>
+
+<!-- ============================================================ 01 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">01</span>
+    <h2>Antes e agora, lado a lado</h2>
+  </div>
+  <div class="table-wrap">
+  <table class="cmp">
+    <thead>
+      <tr><th></th><th>Antes · v2.1</th><th class="after">Agora · v3.0</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="what">Busca</td>
+        <td class="before">BM25 e vetor hashing-256, fundidos por RRF com voto igual</td>
+        <td>Um canal BM25F: título ×4,0 · metadados ×2,5 · identificadores ×1,5 · texto ×1,0</td>
+      </tr>
+      <tr>
+        <td class="what">Identificadores</td>
+        <td class="before"><code>getUserName</code> só casava inteiro</td>
+        <td>Partido em <code>get</code> · <code>user</code> · <code>name</code>; stopwords PT/EN fora da consulta; radical por prefixo</td>
+      </tr>
+      <tr>
+        <td class="what">Código</td>
+        <td class="before">Entrava como texto de arquivo inteiro</td>
+        <td>Catálogo de símbolos com <code>arquivo:linha</code>, referências a 1 salto e ordem por importância</td>
+      </tr>
+      <tr>
+        <td class="what">Entrega</td>
+        <td class="before"><code>recall</code> montava um pacote de registros completos até encher o orçamento</td>
+        <td>Por níveis: <code>map</code> → <code>recall</code> → <code>search</code> / <code>symbols</code> / <code>refs</code> → <code>get</code> → arquivo. O orçamento é teto</td>
+      </tr>
+      <tr>
+        <td class="what">Frescura</td>
+        <td class="before"><code>ingest</code> manual; nota velha não avisava</td>
+        <td>Sync automático antes de <code>recall</code> e <code>map</code>; a nota avisa quando o arquivo que ela cita mudou</td>
+      </tr>
+      <tr>
+        <td class="what">Não confiável</td>
+        <td class="before">Marcado <code>untrusted</code>, competia igual no ranking</td>
+        <td>Sai delimitado como dado, tem teto de relevância e nunca entra por extenso no <code>recall</code></td>
+      </tr>
+      <tr>
+        <td class="what">Nome local</td>
+        <td class="before"><code>&lt;projeto&gt;-agent-skill</code> (colidia com skills globais)</td>
+        <td><code>&lt;projeto&gt;-coala-agent-skill</code></td>
+      </tr>
+      <tr>
+        <td class="what">Versão antiga</td>
+        <td class="before">Reinstalar por cima</td>
+        <td>Comando <code>upgrade</code>: backup, nome novo, symlink do nome antigo, migração</td>
+      </tr>
+      <tr>
+        <td class="what">Comandos do motor</td>
+        <td class="before">16</td>
+        <td>23: entram <code>map</code>, <code>get</code>, <code>symbols</code>, <code>refs</code>, <code>review</code>, <code>reindex</code> e <code>sync</code></td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ============================================================ 02 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">02</span>
+    <h2>A busca: o defeito principal</h2>
+  </div>
+  <p class="lead">A v2 somava dois canais com o mesmo peso. Um deles quase nunca acertava, e mesmo assim tinha metade do voto.</p>
+
+  <div class="diagram-panel">
+    <span class="diagram-title before">Antes · dois canais, voto igual</span>
+    <svg viewBox="0 0 720 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Busca na v2.1: a consulta vai para o BM25 e para o vetor hashing-256; os dois resultados são fundidos por RRF com voto igual.">
+      <defs>
+        <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--muted-foreground)"/>
+        </marker>
+        <marker id="a1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--destructive)"/>
+        </marker>
+      </defs>
+
+      <rect x="20" y="77" width="110" height="56" rx="10" class="box"/>
+      <text x="75" y="101" text-anchor="middle" class="t">Consulta</text>
+      <text x="75" y="117" text-anchor="middle" class="s">do agente</text>
+
+      <line x1="130" y1="98" x2="200" y2="52" class="e" marker-end="url(#a1)"/>
+      <line x1="130" y1="112" x2="200" y2="158" class="e" marker-end="url(#a1)"/>
+
+      <rect x="200" y="20" width="170" height="56" rx="10" class="box"/>
+      <text x="285" y="44" text-anchor="middle" class="t">BM25 (FTS5)</text>
+      <text x="285" y="60" text-anchor="middle" class="s">sozinho: 92% no top 5</text>
+
+      <rect x="200" y="134" width="170" height="56" rx="10" class="box-bad"/>
+      <text x="285" y="158" text-anchor="middle" class="t">Vetor hashing-256</text>
+      <text x="285" y="174" text-anchor="middle" class="s-bad">sozinho: 1% no top 5</text>
+
+      <line x1="370" y1="52" x2="440" y2="96" class="e" marker-end="url(#a1)"/>
+      <line x1="370" y1="158" x2="440" y2="114" class="e-bad" marker-end="url(#a1b)"/>
+
+      <rect x="440" y="77" width="130" height="56" rx="10" class="box"/>
+      <text x="505" y="101" text-anchor="middle" class="t">Fusão RRF</text>
+      <text x="505" y="117" text-anchor="middle" class="s">voto igual: 1 e 1</text>
+
+      <line x1="570" y1="105" x2="610" y2="105" class="e-bad" marker-end="url(#a1b)"/>
+
+      <rect x="610" y="77" width="94" height="56" rx="10" class="box-bad"/>
+      <text x="657" y="101" text-anchor="middle" class="t">Top 5</text>
+      <text x="657" y="117" text-anchor="middle" class="s-bad">acerto: 12%</text>
+    </svg>
+  </div>
+
+  <div class="diagram-panel">
+    <span class="diagram-title after">Agora · um canal, pesos por campo</span>
+    <svg viewBox="0 0 720 190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Busca na v3: a consulta passa por um tokenizador e por um único BM25F com pesos por campo.">
+      <defs>
+        <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--muted-foreground)"/>
+        </marker>
+      </defs>
+
+      <rect x="20" y="67" width="110" height="56" rx="10" class="box"/>
+      <text x="75" y="91" text-anchor="middle" class="t">Consulta</text>
+      <text x="75" y="107" text-anchor="middle" class="s">do agente</text>
+
+      <line x1="130" y1="95" x2="170" y2="95" class="e" marker-end="url(#a2)"/>
+
+      <rect x="170" y="59" width="160" height="72" rx="10" class="box"/>
+      <text x="250" y="83" text-anchor="middle" class="t">Tokenizador</text>
+      <text x="250" y="101" text-anchor="middle" class="s">parte camelCase</text>
+      <text x="250" y="116" text-anchor="middle" class="s">sem stopwords PT/EN</text>
+
+      <line x1="330" y1="95" x2="370" y2="95" class="e" marker-end="url(#a2)"/>
+
+      <rect x="370" y="20" width="200" height="150" rx="10" class="box-new"/>
+      <text x="470" y="46" text-anchor="middle" class="t">BM25F: um canal</text>
+      <text x="392" y="76" class="s">título</text>
+      <text x="548" y="76" text-anchor="end" class="s-new">× 4,0</text>
+      <text x="392" y="100" class="s">metadados</text>
+      <text x="548" y="100" text-anchor="end" class="s-new">× 2,5</text>
+      <text x="392" y="124" class="s">identificadores</text>
+      <text x="548" y="124" text-anchor="end" class="s-new">× 1,5</text>
+      <text x="392" y="148" class="s">texto</text>
+      <text x="548" y="148" text-anchor="end" class="s-new">× 1,0</text>
+
+      <line x1="570" y1="95" x2="610" y2="95" class="e" marker-end="url(#a2)"/>
+
+      <rect x="610" y="67" width="94" height="56" rx="10" class="box-ok"/>
+      <text x="657" y="91" text-anchor="middle" class="t">Top 5</text>
+      <text x="657" y="107" text-anchor="middle" class="s-ok">acerto: 95%</text>
+    </svg>
+  </div>
+
+  <h3 class="sub">Pergunta natural em português: acerto no top 5</h3>
+  <div class="diagram-panel">
+    <div class="bars">
+      <div class="bar-row">
+        <span class="bar-label">v2.1 padrão (BM25 + hashing)</span>
+        <div class="bar-track"><div class="bar-fill bad" style="width:12%"></div></div>
+        <span class="bar-value">12%</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">v2.1 só BM25</span>
+        <div class="bar-track"><div class="bar-fill" style="width:92%"></div></div>
+        <span class="bar-value">92%</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">só hashing</span>
+        <div class="bar-track"><div class="bar-fill" style="width:1%"></div></div>
+        <span class="bar-value">1%</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">v3 (BM25F)</span>
+        <div class="bar-track"><div class="bar-fill good" style="width:95%"></div></div>
+        <span class="bar-value">95%</span>
+      </div>
+    </div>
+    <span class="diagram-caption">105 consultas de item conhecido numa cópia somente leitura de uma base real (8.345 registros ativos)</span>
+  </div>
+
+  <h3 class="sub">Todas as medições</h3>
+  <div class="table-wrap">
+  <table class="cmp">
+    <thead>
+      <tr><th>Consulta</th><th>v2.1 padrão</th><th>v2.1 só BM25</th><th>só hashing</th><th class="after">v3</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Pergunta em PT com stopwords + 3 termos, top 5 (n=105)</td>
+        <td class="num bad">0,12</td><td class="num">0,92</td><td class="num">0,01</td><td class="num good">0,95</td>
+      </tr>
+      <tr>
+        <td>4 termos raros, top 5 (n=105)</td>
+        <td class="num">0,83</td><td class="num">0,95</td><td class="num">0,05</td><td class="num good">0,94</td>
+      </tr>
+      <tr>
+        <td>Pedaços de um identificador camelCase, top 5 (n=9)</td>
+        <td class="num bad">0,00</td><td class="num">0,22</td><td class="num">0,00</td><td class="num good">0,78</td>
+      </tr>
+      <tr>
+        <td>22 perguntas parafraseadas sobre notas reais, top 5</td>
+        <td class="num bad">0,18</td><td class="num">0,68</td><td class="num">n/d</td><td class="num good">0,91</td>
+      </tr>
+      <tr>
+        <td>Latência por consulta (p50)</td>
+        <td class="num bad">283–299 ms</td><td class="num">1–14 ms</td><td class="num">282 ms</td><td class="num good">1–2 ms</td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Com termos raros, a v3 empata com o BM25 puro da v2.1 (0,94 contra 0,95); o ganho está nas perguntas naturais e nos identificadores. Nas 22 paráfrases, o valor da v3 é o da busca só em notas, que é como o <code>recall</code> procura.</p>
+
+  <div class="callout">
+    <h3>Por que o hashing estragava</h3>
+    <p>256 dimensões para cerca de 15 mil segmentos produzem colisões em massa, e o vetor não tem IDF: as palavras mais comuns dominam o cosseno. Sozinho, esse canal acertava de 1% a 5%. A fusão RRF dava a ele o mesmo voto do BM25, então metade do ranking final era ruído.</p>
+  </div>
+</section>
+
+<!-- ============================================================ 03 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">03</span>
+    <h2>Catálogo de código</h2>
+  </div>
+  <p class="lead">Antes, o código só existia na memória como texto de arquivo inteiro. Agora cada arquivo vira um cartão com os símbolos que define e os arquivos que usa.</p>
+
+  <div class="diagram-panel">
+    <svg viewBox="0 0 720 200" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Arquivos do projeto passam por um extrator e alimentam três tabelas no SQLite, consultadas pelos comandos symbols, refs, map e search.">
+      <defs>
+        <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--muted-foreground)"/>
+        </marker>
+      </defs>
+
+      <rect x="16" y="72" width="124" height="56" rx="10" class="box"/>
+      <text x="78" y="96" text-anchor="middle" class="t">Arquivos</text>
+      <text x="78" y="112" text-anchor="middle" class="s">código do projeto</text>
+
+      <line x1="140" y1="100" x2="178" y2="100" class="e" marker-end="url(#a3)"/>
+
+      <rect x="178" y="64" width="160" height="72" rx="10" class="box"/>
+      <text x="258" y="88" text-anchor="middle" class="t">Extrator</text>
+      <text x="258" y="106" text-anchor="middle" class="s">Python: ast (exato)</text>
+      <text x="258" y="121" text-anchor="middle" class="s">outras: regex (aprox.)</text>
+
+      <line x1="338" y1="100" x2="376" y2="100" class="e" marker-end="url(#a3)"/>
+
+      <rect x="376" y="16" width="196" height="168" rx="10" class="box-new"/>
+      <text x="474" y="42" text-anchor="middle" class="t">Catálogo no SQLite</text>
+      <text x="396" y="72" class="m">code_files</text>
+      <text x="396" y="87" class="s">arquivo · linguagem</text>
+      <text x="396" y="113" class="m">symbols</text>
+      <text x="396" y="128" class="s">nome · tipo · linha</text>
+      <text x="396" y="154" class="m">code_refs</text>
+      <text x="396" y="169" class="s">quem usa quem (1 salto)</text>
+
+      <line x1="572" y1="100" x2="610" y2="100" class="e" marker-end="url(#a3)"/>
+
+      <rect x="610" y="36" width="94" height="128" rx="10" class="box"/>
+      <text x="657" y="60" text-anchor="middle" class="t">Comandos</text>
+      <text x="657" y="86" text-anchor="middle" class="m">symbols</text>
+      <text x="657" y="106" text-anchor="middle" class="m">refs</text>
+      <text x="657" y="126" text-anchor="middle" class="m">map</text>
+      <text x="657" y="146" text-anchor="middle" class="m">search</text>
+    </svg>
+    <span class="diagram-caption">O cartão guarda símbolos e linhas, não o código. Para ler o código, o agente abre o arquivo</span>
+  </div>
+
+  <div class="code-panel">
+    <span class="code-label">saída real neste repositório (encurtada)</span>
+<pre><code><span class="kw">$ coala.py map</span>
+# Mapa do projeto · código: 5 ficheiro(s), 353 símbolo(s) · documentos: 12 · notas: 16
+scripts/coala.py · python · 5814 linhas
+    class CoalaError :244 · fn is_memory_skill :89 · fn now_iso :269 …
+scripts/coala-install.py · python · 1405 linhas
+    fn sha_bytes :85 · fn slugify :104 · fn skill_dirname :120 …
+
+<span class="kw">$ coala.py symbols cmd_recall</span>
+Símbolos — 20 definição(ões) para 'cmd_recall' · formato ficheiro:linha
+scripts/coala.py:3559  function cmd_recall(args) -> int
+…</code></pre>
+  </div>
+
+  <div class="callout warn">
+    <h3>O que é aproximado</h3>
+    <p>Fora de Python, a extração é por regex e não foi medida. As referências são ligadas por nome: podem ligar a mais e confundir homônimos. Por isso o contrato da skill local diz que a memória é o ponto de entrada e o código é a verdade, a confirmar com grep e leitura.</p>
+  </div>
+</section>
+
+<!-- ============================================================ 04 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">04</span>
+    <h2>Puxar por níveis</h2>
+  </div>
+  <p class="lead">Cada nível custa mais contexto que o anterior. O agente só desce quando o nível atual não basta.</p>
+
+  <div class="levels">
+    <div class="level l0">
+      <span class="level-num">0</span>
+      <div>
+        <span class="level-cmd">map [pasta]</span>
+        <span class="level-desc">O que existe: código (o mais referenciado primeiro), documentos e notas.</span>
+      </div>
+      <span class="level-cost">mapa</span>
+    </div>
+    <div class="level l1">
+      <span class="level-num">1</span>
+      <div>
+        <span class="level-cmd">recall "&lt;tarefa&gt;" --budget 1500</span>
+        <span class="level-desc">Notas relevantes por extenso e ponteiros para documentos e código.</span>
+      </div>
+      <span class="level-cost">pacote</span>
+    </div>
+    <div class="level l2">
+      <span class="level-num">2</span>
+      <div>
+        <span class="level-cmd">search "&lt;termos&gt;" · symbols &lt;nome&gt; · refs &lt;arquivo&gt;</span>
+        <span class="level-desc">Ponteiros: id, título, trecho, <code>arquivo:linha</code> e vizinhos a 1 salto.</span>
+      </div>
+      <span class="level-cost">ponteiros</span>
+    </div>
+    <div class="level l3">
+      <span class="level-num">3</span>
+      <div>
+        <span class="level-cmd">get &lt;id&gt; [--neighbors 1]</span>
+        <span class="level-desc">O texto completo de um registro e, se pedido, os segmentos ao redor.</span>
+      </div>
+      <span class="level-cost">texto</span>
+    </div>
+    <div class="level l4">
+      <span class="level-num">4</span>
+      <div>
+        <span class="level-cmd">abrir o arquivo na linha apontada</span>
+        <span class="level-desc">A fonte. É o que vale quando a memória e o código discordam.</span>
+      </div>
+      <span class="level-cost">verdade</span>
+    </div>
+  </div>
+
+  <div class="before-after">
+    <div class="ba-panel before">
+      <h4>Antes</h4>
+      <p>O <code>recall</code> ordenava notas e pedaços de documentos na mesma fila e devolvia registros completos até encher o orçamento. Uma nota de decisão competia com milhares de segmentos.</p>
+    </div>
+    <div class="ba-panel after">
+      <h4>Agora</h4>
+      <p>O orçamento é teto, não meta: só entra o que passa do limiar de relevância 0,5, com no máximo 8 notas, 8 documentos e 5 arquivos. As notas são buscadas à parte e saem completas; documentos e código saem como ponteiros.</p>
+    </div>
+  </div>
+
+  <div class="code-panel">
+    <span class="code-label">recall real neste repositório (encurtado): 615 de 1.500 tokens usados</span>
+<pre><code><span class="kw">$ coala.py recall "commit push release v3 …" --budget 1500</span>
+# Working Memory (coala recall) — 615/1500 tokens estimados · 2 nota(s) · 1 doc(s) · 1 ficheiro(s) de código
+
+## Notas do projeto (decisões · factos · procedimentos) — texto completo
+── #319 · procedural · origem:agent · válido · chave: release/validar-mudancas
+<span class="wr">   ⚠ scripts/coala.py mudou desde que esta nota foi escrita — confirma no código antes de confiar nesta nota</span>
+Validar uma mudança no motor/instalador: (1) python3 scripts/coala.py --selftest …
+
+## Documentos — ponteiros (`get &lt;id&gt;` lê o segmento)
+#169 doc · references/migrar.md › skill removida + catálogo …  [0.48]
+
+## Código — ponteiros (abre o ficheiro na linha)
+#315 código · scripts/link-skill-global.sh · shell · 117 linhas  [0.48]
+      fn add_root :57</code></pre>
+  </div>
+</section>
+
+<!-- ============================================================ 05 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">05</span>
+    <h2>Frescura e conteúdo não confiável</h2>
+  </div>
+  <div class="topic-grid">
+    <div class="topic">
+      <h3>Âncoras nas notas</h3>
+      <dl>
+        <dt>Antes</dt><dd class="was">Uma nota sobre <code>src/x.py</code> continuava igual depois de o arquivo mudar.</dd>
+        <dt class="now">Agora</dt><dd>A nota fica ligada aos arquivos que cita. Se um deles mudou, ela sai com um aviso para confirmar no código.</dd>
+      </dl>
+    </div>
+    <div class="topic">
+      <h3>Sincronização</h3>
+      <dl>
+        <dt>Antes</dt><dd class="was">Só com <code>ingest</code> manual.</dd>
+        <dt class="now">Agora</dt><dd><code>recall</code> e <code>map</code> sincronizam sozinhos e só releem o que mudou: 0,14 s no maior projeto medido. <code>COALA_AUTO_SYNC=0</code> desliga.</dd>
+      </dl>
+    </div>
+    <div class="topic">
+      <h3>Conteúdo de terceiros</h3>
+      <dl>
+        <dt>Antes</dt><dd class="was">Marcado <code>untrusted</code>, mas disputava o ranking como qualquer registro.</dd>
+        <dt class="now">Agora</dt><dd>Não define a escala do ranking, tem teto de relevância, nunca entra por extenso no <code>recall</code> e sai delimitado como dado.</dd>
+      </dl>
+    </div>
+    <div class="topic">
+      <h3>Notas duplicadas</h3>
+      <dl>
+        <dt>Antes</dt><dd class="was">O mesmo <code>add</code> duas vezes criava dois registros.</dd>
+        <dt class="now">Agora</dt><dd><code>add</code> não duplica e avisa "parecida com #N". <code>review</code> lista o que consolidar. Nada é resumido nem apagado.</dd>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 06 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">06</span>
+    <h2>Nome e pastas no projeto</h2>
+  </div>
+  <p class="lead">O nome da skill local agora leva a técnica. Ele sai de uma constante, <code>TECHNIQUE = "coala"</code>, em <code>scripts/coala.py</code>: trocar de técnica é trocar essa linha.</p>
+
+  <div class="before-after">
+    <div class="ba-panel before">
+      <h4>Antes</h4>
+<pre>&lt;projeto&gt;/.agents/
+└── &lt;projeto&gt;-agent-skill/
+    ├── SKILL.md
+    ├── scripts/coala.py     <span class="cm">motor 2.x</span>
+    ├── references/schema.md
+    ├── ingest.json · coala.json
+    └── memory/coala.sqlite</pre>
+    </div>
+    <div class="ba-panel after">
+      <h4>Agora</h4>
+<pre>&lt;projeto&gt;/.agents/
+├── &lt;projeto&gt;-<span class="hl">coala</span>-agent-skill/
+│   ├── SKILL.md
+│   ├── scripts/coala.py     <span class="cm">motor 3.0.0</span>
+│   ├── references/schema.md
+│   ├── ingest.json · coala.json
+│   └── memory/coala.sqlite  <span class="cm">+ símbolos</span>
+└── &lt;projeto&gt;-agent-skill → <span class="cm">symlink</span></pre>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+  <table class="cmp">
+    <thead>
+      <tr><th>Projeto</th><th>Nome antigo</th><th class="after">Nome novo</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="what">meu-app</td>
+        <td class="before"><code>meu-app-agent-skill</code>, <code>meu-app-memory-agent-skill</code> ou <code>meu-app-coala-memory-agent-skill</code></td>
+        <td><code>meu-app-coala-agent-skill</code></td>
+      </tr>
+      <tr>
+        <td class="what">x-agent-skill</td>
+        <td class="before"><code>x-agent-skill</code> (igual ao nome de uma skill global)</td>
+        <td><code>x-coala-agent-skill</code> (sem repetir o sufixo)</td>
+      </tr>
+      <tr>
+        <td class="what">este repositório</td>
+        <td class="before"><code>coala-agent-skill</code></td>
+        <td><code>coala-coala-agent-skill</code></td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3 class="sub">O bloco no AGENTS.md</h3>
+  <div class="before-after">
+    <div class="ba-panel before">
+      <h4>Antes</h4>
+<pre>## Memória CoALA local do projeto
+- ao começar: recall "&lt;tarefa&gt;"
+- para pesquisar: search "&lt;termos&gt;"
+- no fim: add … o que for durável</pre>
+    </div>
+    <div class="ba-panel after">
+      <h4>Agora</h4>
+<pre>## Memória e catálogo do projeto (CoALA)
+<span class="cm">É o ponto de ENTRADA; o código é a verdade.</span>
+- tarefa não trivial: recall "&lt;tarefa&gt;"
+- aprofundar: search · <span class="hl">symbols</span> · <span class="hl">get</span> · <span class="hl">map</span>
+- no fim: add … só o que for durável,
+  verificado e <span class="hl">não estiver já no código</span></pre>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 07 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">07</span>
+    <h2>Os dois comandos</h2>
+  </div>
+  <div class="before-after">
+    <div class="cmd-card">
+      <h3>/coala-agent-skill</h3>
+      <span class="role">injetar num projeto</span>
+      <p>Cria a skill local, o motor e a base, registra para os agentes e já roda o primeiro <code>sync</code>. Repetir não muda nada.</p>
+<pre>INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
+$INST install --project &lt;raiz&gt; --dry-run
+$INST install --project &lt;raiz&gt;
+$INST doctor  --project &lt;raiz&gt;</pre>
+    </div>
+    <div class="cmd-card new">
+      <h3>/coala-upgrade-agent-skill</h3>
+      <span class="role">novo · arrumar a versão antiga</span>
+      <p>Leva um projeto com a versão antiga para a atual, com backup e sem perder registros. Aceita um projeto ou todos.</p>
+<pre>$INST list
+$INST upgrade --project &lt;raiz&gt; --dry-run
+$INST upgrade --project &lt;raiz&gt;
+$INST upgrade --all --dry-run</pre>
+    </div>
+  </div>
+
+  <h3 class="sub">O que o upgrade faz, nesta ordem</h3>
+  <div class="milestones">
+    <div class="milestone">
+      <div class="when">1</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Backup da base</h3><p>Cópia em <code>memory/backups/coala-pre-upgrade-&lt;data&gt;.sqlite</code>, feita com a API de backup do SQLite.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">2</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Nome novo</h3><p>A pasta passa a <code>&lt;projeto&gt;-coala-agent-skill</code> e o nome antigo vira um symlink para ela. Scripts que citam o caminho antigo continuam funcionando.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">3</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Registros para os agentes</h3><p>Saem os symlinks do nome antigo em <code>.agents/skills/</code> e <code>.claude/skills/</code>; entra o novo.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">4</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>AGENTS.md e CLAUDE.md</h3><p>Os caminhos são atualizados e o bloco gerido é trocado pelo atual.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">5</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Motor, SKILL.md e schema.md</h3><p>Versões atuais. Um arquivo gerido que foi personalizado fica guardado como <code>.bak-&lt;data&gt;</code>.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">6</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Base</h3><p>Esquema migrado de forma aditiva, índice refeito em BM25F, vetores antigos descartados, arquivo compactado.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">7</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Sync</h3><p>Documentos do <code>ingest.json</code> e o catálogo de código.</p></div>
+    </div>
+    <div class="milestone">
+      <div class="when">8</div>
+      <div class="dot-col"><span class="dot"></span><span class="line"></span></div>
+      <div class="body"><h3>Doctor</h3><p>Verificação final e a lista dos arquivos do projeto que ainda citam o caminho antigo.</p></div>
+    </div>
+  </div>
+  <p class="note">Nenhum registro de memória é apagado nem reescrito. O <code>ingest.json</code> é do dono do projeto e não é tocado. Para desfazer: <code>coala.py restore --from &lt;backup&gt; --yes</code>.</p>
+</section>
+
+<!-- ============================================================ 08 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">08</span>
+    <h2>Arquivos alterados</h2>
+  </div>
+  <div class="risk-map">
+    <a href="#f-motor" class="chip attention"><span class="dot"></span>scripts/coala.py</a>
+    <a href="#f-inst" class="chip attention"><span class="dot"></span>scripts/coala-install.py</a>
+    <a href="#f-tmpl" class="chip medium"><span class="dot"></span>templates/project-skill/SKILL.md.tmpl</a>
+    <a href="#f-link" class="chip medium"><span class="dot"></span>scripts/link-skill-global.sh</a>
+    <a href="#f-skill" class="chip safe"><span class="dot"></span>SKILL.md</a>
+    <a href="#f-upg" class="chip safe"><span class="dot"></span>skills/coala-upgrade-agent-skill</a>
+    <a href="#f-docs" class="chip safe"><span class="dot"></span>references/</a>
+  </div>
+
+  <details class="file" id="f-motor" open>
+    <summary>
+      <span class="file-path">scripts/coala.py</span>
+      <span class="file-badge mod">MOD</span>
+      <span class="file-stats"><span class="additions">+2606</span> <span class="deletions">−449</span></span>
+      <span class="risk-tag attention">atenção</span>
+    </summary>
+    <div class="file-why">
+      <p>O motor. Todo projeto recebe uma cópia exata deste arquivo.</p>
+      <ul>
+        <li>Busca: sai <code>hybrid_search</code> com RRF; entra um BM25F com <code>BM25F_WEIGHTS = (4.0, 1.0, 1.5, 2.5)</code>.</li>
+        <li>Esquema v4: coluna <code>kind</code> (nota, documento, código) e tabelas <code>code_files</code>, <code>symbols</code>, <code>code_refs</code>, <code>entry_anchors</code>.</li>
+        <li>Migração do esquema v3 para o v4 automática e aditiva.</li>
+        <li>Comandos novos: <code>map</code>, <code>get</code>, <code>symbols</code>, <code>refs</code>, <code>review</code>, <code>reindex</code>, <code>sync</code>.</li>
+        <li>API usada por outros projetos preservada: <code>search --json</code> mantém os campos; <code>vec_rank</code> e <code>vec_cosine</code> vêm <code>null</code>; <code>forget</code> reporta <code>vectors: 0</code>.</li>
+      </ul>
+    </div>
+  </details>
+
+  <details class="file" id="f-inst" open>
+    <summary>
+      <span class="file-path">scripts/coala-install.py</span>
+      <span class="file-badge mod">MOD</span>
+      <span class="file-stats"><span class="additions">+541</span> <span class="deletions">−134</span></span>
+      <span class="risk-tag attention">atenção</span>
+    </summary>
+    <div class="file-why">
+      <p>O instalador. O <code>upgrade</code> renomeia pastas e reescreve blocos em AGENTS.md e CLAUDE.md dentro de outros repositórios, por isso sempre faz backup e tem <code>--dry-run</code>.</p>
+      <ul>
+        <li><code>upgrade --project | --all</code> com <code>--dry-run</code>, <code>--no-compat-link</code> e <code>--no-sync</code>.</li>
+        <li><code>install</code> já roda o primeiro <code>sync</code> e, num projeto antigo, faz o upgrade.</li>
+        <li><code>list</code> marca as instalações antigas; nome com a técnica.</li>
+      </ul>
+    </div>
+  </details>
+
+  <details class="file" id="f-tmpl">
+    <summary>
+      <span class="file-path">templates/project-skill/SKILL.md.tmpl</span>
+      <span class="file-badge mod">MOD</span>
+      <span class="file-stats"><span class="additions">+56</span> <span class="deletions">−83</span></span>
+      <span class="risk-tag medium">médio</span>
+    </summary>
+    <div class="file-why">
+      <p>O texto que o agente lê em cada projeto. Ficou mais curto e passou a ensinar os níveis, o contrato "memória é entrada, código é verdade" e a regra de só gravar o que é durável, verificado e novo.</p>
+    </div>
+  </details>
+
+  <details class="file" id="f-link">
+    <summary>
+      <span class="file-path">scripts/link-skill-global.sh</span>
+      <span class="file-badge mod">MOD</span>
+      <span class="file-stats"><span class="additions">+55</span> <span class="deletions">−43</span></span>
+      <span class="risk-tag medium">médio</span>
+    </summary>
+    <div class="file-why">
+      <p>Passa a registrar também as skills em <code>skills/*/</code>, para que a variante de upgrade apareça nos 12 skill roots globais.</p>
+    </div>
+  </details>
+
+  <details class="file" id="f-skill">
+    <summary>
+      <span class="file-path">SKILL.md</span>
+      <span class="file-badge mod">MOD</span>
+      <span class="file-stats"><span class="additions">+80</span> <span class="deletions">−110</span></span>
+      <span class="risk-tag safe">seguro</span>
+    </summary>
+    <div class="file-why">
+      <p>A skill global de injeção, reescrita para a v3 e com <code>argument-hint</code> para uso como comando.</p>
+    </div>
+  </details>
+
+  <details class="file" id="f-upg">
+    <summary>
+      <span class="file-path">skills/coala-upgrade-agent-skill/SKILL.md</span>
+      <span class="file-badge new">NEW</span>
+      <span class="file-stats"><span class="additions">+76</span></span>
+      <span class="risk-tag safe">seguro</span>
+    </summary>
+    <div class="file-why">
+      <p>A variante que arruma projetos com a versão antiga: passos, o que o upgrade faz, como reverter e problemas comuns.</p>
+    </div>
+  </details>
+
+  <details class="file" id="f-docs">
+    <summary>
+      <span class="file-path">references/ · scripts/dev/ · AGENTS.md</span>
+      <span class="file-badge mod">MOD</span>
+      <span class="file-badge new">NEW</span>
+      <span class="risk-tag safe">seguro</span>
+    </summary>
+    <div class="file-why">
+      <ul>
+        <li><code>references/pesquisa-2026-10.md</code> (novo, +239): a pesquisa, as medições e o que cada mudança tem de evidência.</li>
+        <li><code>references/schema.md</code> (+142 −260): esquema v4, BM25F, catálogo de código, âncoras.</li>
+        <li><code>references/instalar.md</code>, <code>coala.md</code>, <code>template.md</code>, <code>base-tecnica.md</code>: atualizados.</li>
+        <li><code>scripts/dev/retrieval-bench.py</code> (novo, +119): a bancada de recuperação usada nas medições.</li>
+        <li><code>AGENTS.md</code> e <code>.agents/coala-coala-agent-skill/</code>: este repositório arrumado pelo próprio <code>upgrade</code>.</li>
+      </ul>
+    </div>
+  </details>
+</section>
+
+<!-- ============================================================ 09 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">09</span>
+    <h2>Verificação</h2>
+  </div>
+  <div class="test-list">
+    <div class="test-item done"><span class="check"></span><span>Motor: 76 de 76 testes offline (<code>coala.py --selftest</code>)</span></div>
+    <div class="test-item done"><span class="check"></span><span>Instalador: 27 de 27 testes offline (<code>coala-install.py --selftest</code>)</span></div>
+    <div class="test-item done"><span class="check"></span><span><code>doctor</code> neste repositório: 0 falhas, 0 avisos</span></div>
+    <div class="test-item done"><span class="check"></span><span>Symlinks globais: 2 skills × 12 skill roots, os 24 apontam para esta árvore (<code>link-skill-global.sh --check</code>)</span></div>
+    <div class="test-item done"><span class="check"></span><span>Instalação do zero num projeto de rascunho; reinstalar não muda nada</span></div>
+    <div class="test-item done"><span class="check"></span><span>Upgrade completo num clone de um projeto real: 6,7 s, 6.912 registros preservados, 9.192 símbolos catalogados, 22 de 23 testes do projeto passando. O que falha exige <code>vectors &gt;= 1</code> no <code>forget</code> e precisa de ajuste, porque não há mais vetores</span></div>
+    <div class="test-item todo"><span class="check"></span><span><span class="tag-todo">não feito</span><code>upgrade --all</code> nas 41 instalações que ainda estão na versão antiga. Só foi simulado com <code>--dry-run</code>, sem erros</span></div>
+    <div class="test-item todo"><span class="check"></span><span><span class="tag-todo">não feito</span>Avaliação de ponta a ponta: um agente com a skill resolve mais tarefas, ou gasta menos, do que sem ela?</span></div>
+  </div>
+</section>
+
+<!-- ============================================================ 10 -->
+<section>
+  <div class="section-header">
+    <span class="section-number">10</span>
+    <h2>O que não ficou provado</h2>
+  </div>
+  <div class="callout warn">
+    <h3>"O melhor do mundo" não dá para afirmar</h3>
+    <p>Nenhum benchmark avaliou este sistema. O que a pesquisa sustenta é que cada peça da v3 segue a opção mais bem apoiada dentro das restrições: local, sem dependências, sem chamadas a LLM.</p>
+  </div>
+  <div class="callout warn">
+    <h3>Uma skill contra muitas skills é inferência</h3>
+    <p>Nenhuma das 24 fontes comparou diretamente uma skill de recuperação com várias skills de conhecimento. Todas apontam para o mesmo lado (poucas skills, compactas, com o volume atrás de uma ferramenta), mas essa parte não passou pela verificação adversarial, que cobriu localização de código e benchmarks de memória.</p>
+  </div>
+  <div class="callout warn">
+    <h3>A busca é só léxica</h3>
+    <p>Uma pergunta em português não casa direto com um identificador em inglês: "cobrar cartão" não acha <code>chargeCard</code>. A resposta do desenho é iterar (reformular, <code>symbols</code>, grep), não embeddings.</p>
+  </div>
+  <div class="callout warn">
+    <h3>As medições são pequenas</h3>
+    <p>As consultas de item conhecido favorecem a busca léxica por construção. As 22 paráfrases foram escritas por quem desenhou as mudanças, depois de ler as notas. O limiar 0,5 e os pesos do BM25F foram escolhidos com essas 22 perguntas: são ponto de partida, não ótimo.</p>
+  </div>
+</section>
+
+<footer>
+  Relatório completo, com fontes e níveis de evidência: references/pesquisa-2026-10.md<br>
+  Guia de instalação e upgrade: references/instalar.md · Esquema e índice: references/schema.md<br>
+  Bancada das medições: scripts/dev/retrieval-bench.py
+</footer>
+
+</div>
+</body>
+</html>

@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$NAME" ] || [[ "$NAME" == */* ]] || [[ "$NAME" == .* ]]; then
-  echo "Erro: nome de skill inválido '$NAME' — Solução: indica só o nome (ex.: coala-memoria-material)" >&2
+  echo "Erro: nome de skill inválido '$NAME' — Solução: indica só o nome (ex.: coala-agent-skill)" >&2
   exit 2
 fi
 
