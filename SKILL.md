@@ -113,7 +113,7 @@ com FAIL) · `2` uso inválido · `3` dependência/instalação em falta.
 ## Testes
 
 ```bash
-python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 80 testes offline
+python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 81 testes offline
 python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # instalador: 27 testes offline
 ```
 

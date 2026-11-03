@@ -41,7 +41,7 @@ missões cegas). O template generaliza-o para **Python 3 stdlib**, sem as partes
 | `migrate-json-to-sqlite.cjs` | `import --from <base>` (preserva histórico) e `ingest` (material) |
 | "Esteira de recuperação progressiva" por camadas com orçamento | ciclo orientar (`recall --budget`) → recuperar (`search`/`graph`) |
 | "Regra de janela de contexto" (proibido ler a base/dump inteiros) | idem no SKILL.md gerado + portão de 48 KB |
-| `tests/*.test.cjs` | `coala.py --selftest` (80) + `coala-install.py --selftest` (27) |
+| `tests/*.test.cjs` | `coala.py --selftest` (81) + `coala-install.py --selftest` (27) |
 | proveniência Git por objeto (`hash_commit`, `source_paths`, `freshness`) | `source` + `ingest_sources.git_commit` + nota de proveniência por registo |
 | tabela de despacho (56 regras) + 39 habilidades, à data da conversão (2026-09-24) — **router do monorepo** | fora do âmbito: a skill local é memória, não router |
 
