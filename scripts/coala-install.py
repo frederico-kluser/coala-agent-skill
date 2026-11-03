@@ -139,8 +139,8 @@ def read_text(p: str) -> str:
 
 
 def write_text(p: str, s: str) -> None:
-    with open(p, "w", encoding="utf-8") as fh:
-        fh.write(s)
+    with open(p, "w", encoding="utf-8", newline="\n") as fh:    # LF em qualquer SO (o modo texto do Windows
+        fh.write(s)                                             # gravaria CRLF no AGENTS.md/CLAUDE.md)
 
 
 def foreign_coala(root: str) -> list:
@@ -474,8 +474,8 @@ def install_project(root: str, args) -> list:
         p = os.path.join(root, rel)
         if not os.path.isdir(p):
             actions.append(("mkdir", p, mode))
-        elif mode is not None and mode_of(p) != mode:
-            actions.append(("chmod", p, mode))
+        elif mode is not None and E.POSIX_MODES and mode_of(p) != mode:   # no Windows o modo nunca «pega»:
+            actions.append(("chmod", p, mode))                            # agendá-lo tirava o NO-OP do install
     managed_new = {}
     for rel, data in desired.items():
         p = os.path.join(skill_dir, rel)
@@ -1096,13 +1096,14 @@ def run_selftest() -> int:
     try:
         root = os.path.join(tmp, "Meu Projeto_X")
         os.makedirs(os.path.join(root, "docs"))
-        with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as fh:
+        # newline="\n": a fixture compara BYTES (o teste 08) e o modo texto do Windows gravaria CRLF
+        with open(os.path.join(root, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("# Meu projeto\n\nUsa SQLite local e deploy via wrangler.\n")
-        with open(os.path.join(root, "docs", "arquitetura.md"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(root, "docs", "arquitetura.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("# Arquitetura\n\nCamada de memória CoALA por projeto.\n")
-        with open(os.path.join(root, "AGENTS.md"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(root, "AGENTS.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("# Regras do projeto\n\nTestes antes de commit.\n")
-        with open(os.path.join(root, "CLAUDE.md"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(root, "CLAUDE.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("@AGENTS.md\n")
         has_git = bool(shutil.which("git"))
         if has_git:
@@ -1120,10 +1121,12 @@ def run_selftest() -> int:
         check("02 install cria a skill local com o nome da convenção",
               code == 0 and os.path.isfile(os.path.join(sdir, "SKILL.md"))
               and f"name: {skill}" in (read_bytes(os.path.join(sdir, "SKILL.md")) or b"").decode(), o1[-300:])
-        check("03 motor vendorizado idêntico ao global (0755)",
-              eng == read_bytes(ENGINE_SRC) and mode_of(os.path.join(sdir, "scripts", "coala.py")) == 0o755)
+        check("03 motor vendorizado idêntico ao global (0755)",       # modos só onde existem (POSIX)
+              eng == read_bytes(ENGINE_SRC)
+              and (mode_of(os.path.join(sdir, "scripts", "coala.py")) == 0o755 or not E.POSIX_MODES))
         check("04 memory/ 0700 e coala.sqlite 0600 (WAL)",
-              mode_of(os.path.join(sdir, "memory")) == 0o700 and mode_of(db) == 0o600)
+              os.path.isfile(db) and (not E.POSIX_MODES
+                                      or (mode_of(os.path.join(sdir, "memory")) == 0o700 and mode_of(db) == 0o600)))
         man = load_manifest(sdir)
         check("05 manifesto com sha256 dos ficheiros geridos",
               man.get("skill") == skill and set(man.get("managed", {})) >= {"SKILL.md", "scripts/coala.py"})
