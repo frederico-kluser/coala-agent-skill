@@ -1,6 +1,7 @@
 ---
 name: coala-upgrade-agent-skill
-description: "Arruma projetos que têm a versão ANTIGA da memória CoALA — pasta com nome antigo (`<projeto>-coala-memory-agent-skill`, `<projeto>-memory-agent-skill` ou `<projeto>-agent-skill` sem a técnica), motor 1.x/2.x, busca com vetores hashing, sem catálogo de código — e deixa-os na versão atual: `.agents/<projeto>-coala-agent-skill/`, motor v3 (BM25F, mapa do código, divulgação progressiva), com backup e sem perder um registo. Use SEMPRE que o pedido for atualizar, migrar, arrumar ou consertar uma memória CoALA já instalada: 'atualiza a memória coala deste projeto', 'arruma a skill coala antiga', 'migra para o nome novo', 'o doctor diz nome antigo', 'upgrade da coala', 'atualiza todos os projetos com coala'. NÃO instala de raiz num projeto sem memória (isso é a coala-agent-skill) e NÃO guarda nem recupera memórias (isso é a skill local do projeto)."
+description: "Comando manual (/coala-upgrade-agent-skill): arruma projetos com a versão ANTIGA da memória CoALA — pasta com nome antigo, motor 1.x/2.x, busca com vetores hashing, sem catálogo de código — e deixa-os na versão atual (.agents/<projeto>-coala-agent-skill/, motor v3), com backup e sem perder um registo. O install da coala-agent-skill já faz este upgrade sozinho; este comando serve para o fazer passo a passo ou em lote (--all)."
+disable-model-invocation: true
 argument-hint: "[raiz-do-projeto | --all] [--dry-run]"
 license: MIT
 metadata:

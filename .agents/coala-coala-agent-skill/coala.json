@@ -12,9 +12,9 @@
   "git_policy": "ignore",
   "installer": "coala-agent-skill/scripts/coala-install.py",
   "installed_at": "2026-09-28T07:36:45+00:00",
-  "updated_at": "2026-11-03T01:24:05+00:00",
+  "updated_at": "2026-11-21T19:53:02+00:00",
   "managed": {
-    "SKILL.md": "837d2919881740cd50aad116d02b49a21c08abfe86c2edc649bb56fd36c988eb",
+    "SKILL.md": "336ecd6b837ae6765b49698a19598d8982e1b4e3c2356ed3447557cbef30c9f9",
     "memory/.gitignore": "5941079484623004d0493eda784610b14f22d89d4a7473df50f514a8a3b044d4",
     "references/schema.md": "b9160e5d205a47cf3987e58e402a4f4b3fa41f187573aae4a23a9ec398c22cc1",
     "scripts/coala.py": "8ee504ae0b9df23a9b0d062cd7acb8c7767da63b5681771bfeccb66720281c81"

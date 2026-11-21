@@ -1,6 +1,6 @@
 ---
 name: coala-agent-skill
-description: "Injeta num projeto a memória + catálogo CoALA/SQLite LOCAIS — cria e atualiza, de forma idempotente, <projeto>/.agents/<projeto>-coala-agent-skill/ (skill local que os agentes chamam durante o desenvolvimento, motor Python stdlib, memory/coala.sqlite), cataloga a codebase (símbolos com ficheiro:linha, referências, importância) e os documentos, regista a skill para os agentes e valida com doctor. É UMA skill por projeto que deixa o agente puxar a informação por níveis (map → recall → search/symbols → get) em vez de partir o conhecimento em muitas skills. Use SEMPRE que o pedido for instalar, configurar, diagnosticar ou listar memória CoALA/persistente ou catálogo de código num projeto — 'instala a memória coala aqui', 'cataloga esta codebase', 'configura memória de longo prazo neste projeto', 'doctor da memória', 'que projetos têm memória'. Para projetos que já têm a versão ANTIGA usa a variante coala-upgrade-agent-skill. NÃO guarda nem recupera memórias: isso é a skill local <projeto>-coala-agent-skill de cada projeto. Não existe memória global."
+description: "Instala, atualiza (inclusive versões antigas) e diagnostica a memória + catálogo CoALA/SQLite LOCAL de um projeto: notas, documentos ingeridos e símbolos com ficheiro:linha em .agents/<projeto>-coala-agent-skill, com a skill local registada para os agentes. Use para 'instala a memória coala aqui', 'cataloga esta codebase', 'atualiza a coala antiga', 'doctor da memória', 'que projetos têm memória'. Não guarda nem recupera memórias: isso é a skill local do projeto."
 argument-hint: "[raiz-do-projeto] [--dry-run]"
 license: MIT
 metadata:
@@ -34,7 +34,9 @@ $INST doctor  --project <raiz>             # 3. verificação: 0 falhas
 ```
 
 O `install` já corre o primeiro `sync`: ingere os documentos (`ingest.json`) e cataloga o código.
-Se o projeto tiver a versão antiga, o `install` faz o `upgrade` (ver `coala-upgrade-agent-skill`).
+Se o projeto tiver a versão antiga, o `install` faz o `upgrade` sozinho. Para arrumar só a versão
+antiga, ou todas de uma vez: `$INST upgrade --project <raiz> | --all [--dry-run]` (backup antes, sem
+perder registos). O comando manual `/coala-upgrade-agent-skill` faz o mesmo passo a passo.
 
 Opções: `--name <p>` (nome ≠ pasta) · `--git-policy ignore|track-dump` · `--agents-md auto|skip|create` ·
 `--no-register` · `--no-sync` · `--force` (substitui geridos personalizados; fica `.bak-<timestamp>`) · `--allow-foreign`.
@@ -77,7 +79,6 @@ com grep/leitura. O `recall`/`map` re-sincronizam sozinhos quando o projeto muda
 ## Quando NÃO usar
 
 - Guardar ou recuperar conhecimento → a skill local do projeto (`<projeto>-coala-agent-skill`).
-- Projeto com a versão antiga → `coala-upgrade-agent-skill` (`$INST upgrade --project <raiz>`).
 - Projetos com memória CoALA própria noutra topologia (ex.: **ondokai**, motor Node — veredito "não
   mexer"): o instalador recusa-se (`--allow-foreign` só com decisão consciente).
 - Home ou raiz do sistema (recusado): a memória é sempre por projeto.
