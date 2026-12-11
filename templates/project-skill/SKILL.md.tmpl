@@ -38,6 +38,31 @@ sobre o código só com o que a memória diz.
   procurar várias vezes é o método, não um sinal de falha.
 - O `recall` e o `map` re-sincronizam sozinhos quando o projeto muda (`$COALA sync` força).
 
+## Mais comandos do motor (fora dos níveis)
+
+| Comando | Para quê |
+|---|---|
+| `$COALA where` | que base local é usada e porquê |
+| `$COALA init` | cria/migra o esquema (idempotente, aditivo) |
+| `$COALA sync [--only code] [--dry-run]` | re-ingere os documentos do `ingest.json` + catálogo de código (idempotente) |
+| `$COALA ingest` | alias do `sync` |
+| `$COALA reindex [--vacuum]` | reconstrói o índice BM25F (e compacta a base) |
+| `$COALA review` | fila de consolidação: âncoras desatualizadas, quase-duplicadas, sem chave, longas |
+| `$COALA graph <entidade> [--depth 2]` | travessia do grafo de entidades (CTE recursiva) |
+| `$COALA link <src> <rel> <dst>` | cria uma aresta explícita entre entidades |
+| `$COALA export [--format md\|json\|jsonl] [--out F]` | dump completo (segredos mascarados); usa `--out` acima de 48 KB |
+| `$COALA import --from <db> \| --jsonl <f> [--dry-run]` | copia registos de outra base/JSONL (idempotente, preserva histórico) |
+| `$COALA backup [--out F]` · `$COALA restore --from F --yes` | snapshot consistente e reposição (guarda a base atual antes) |
+| `$COALA forget --tag T [--dry-run]` | APAGA de verdade os registos da tag (irreversível; ensaia com `--dry-run`) |
+| `$COALA supersede <id> --content "…"` | substitui explicitamente um facto (o antigo fica no histórico) |
+| `$COALA --selftest` | testes determinísticos OFFLINE em base temporária (não toca na memória real) |
+
+- Flags globais em qualquer posição: `--db <ficheiro>` e `--json`; `--db`/`COALA_DB` exige uma pasta que
+  já exista (um caminho errado falha em vez de criar uma memória vazia).
+- `search` intercala documentos (no máximo 2 segmentos por ficheiro) para um documento gigante não
+  esconder os restantes; `--limit` controla o total.
+- Números negativos (`--budget`, `--limit`, `--top`, `--depth`, …) são erro de uso (exit 2), não «vazio».
+
 ## Aprender (no fim da tarefa)
 
 Regista SÓ o que for **durável**, **verificado** e **não estiver já no código nem nos documentos**: a
