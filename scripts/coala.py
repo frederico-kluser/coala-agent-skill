@@ -933,6 +933,13 @@ def connect_path(path: str):
     """Abre a base num caminho explícito (WAL, FK, busy_timeout) e garante o esquema."""
     parent = os.path.dirname(path)
     if parent and not os.path.isdir(parent):
+        # Só cria a pasta de uma base DENTRO de uma skill local já instalada (primeiro `init`/`sync`);
+        # um `--db`/COALA_DB com a pasta errada falha em vez de criar silenciosamente uma memória vazia.
+        skill = skill_dir_of_db(path)
+        if not (skill and os.path.isdir(skill)):
+            raise DependencyError(
+                f"a pasta da base não existe: {parent}",
+                "cria a pasta ou indica um caminho existente (`--db <pasta>/coala.sqlite`)")
         os.makedirs(parent, mode=0o700, exist_ok=True)
     try:
         conn = sqlite3.connect(path)
@@ -2026,7 +2033,8 @@ CODE_MAX_BYTES = 400 * 1024
 CODE_MAX_FILES = 4000
 CODE_CARD_CHARS = 2400
 CODE_KEY_PREFIX = "code"
-CODE_SIG = "code-v1"             # muda quando a extração muda → os cartões são refeitos no `sync` seguinte
+# v2: Dart `abstract interface class`, funções top-level e métodos abstratos de interface (2026-12-11)
+CODE_SIG = "code-v2"             # muda quando a extração muda → os cartões são refeitos no `sync` seguinte
 NEIGHBOR_CAP = 5                 # vizinhos a 1 salto mostrados por ficheiro e por direção (nunca 2 saltos)
 # nomes demasiado comuns para contarem como referência entre ficheiros
 COMMON_SYMBOLS = frozenset("""main init setup run start stop test tests get set put post delete update create
@@ -2041,7 +2049,15 @@ _KW = {"if", "for", "while", "switch", "catch", "return", "else", "do", "try", "
        "or", "is", "as", "assert", "print", "echo", "var", "let", "const"}
 
 _MODS = (r"(?:(?:public|private|protected|internal|static|final|abstract|override|virtual|async|synchronized|"
-         r"sealed|extern|unsafe|new|readonly|native|default|open|suspend|inline|partial|export|declare)\s+)")
+         r"sealed|extern|unsafe|new|readonly|native|default|open|suspend|inline|partial|export|declare|"
+         r"interface|base|mixin)\s+)")
+
+# Primeiras palavras que nunca são um tipo de retorno: uma linha que começa por uma delas é uma instrução
+# (chamada, atribuição), não uma declaração — evita que os métodos sem modificador (ex.: métodos de uma
+# `abstract interface class` em Dart) encham o catálogo com chamadas do corpo dos métodos.
+_STMT_KW = {"await", "yield", "return", "throw", "final", "var", "const", "late", "if", "else", "for",
+            "while", "switch", "case", "default", "assert", "print", "debugPrint", "expect", "fail",
+            "import", "require", "super", "this", "logger", "log", "break", "continue"}
 
 
 def _rx(kind, pattern, flags=0):
@@ -2064,8 +2080,9 @@ _JS_RULES = [
 _CLASSY_TYPE = _rx("class", r"(?:@\w+(?:\([^)]*\))?\s+)*" + _MODS + r"*(?:data\s+|enum\s+|annotation\s+|value\s+)?"
                             r"(?P<k>class|interface|enum|record|struct|object|trait|protocol|extension|namespace|"
                             r"mixin|actor)\s+(?P<name>[A-Za-z_][\w.]*)")
-_CLASSY_METHOD = _rx("method", _MODS + r"+(?:[\w<>\[\],.?]+\s+)*?(?P<name>[A-Za-z_]\w*)\s*(?P<sig>\([^)]*\))\s*"
-                               r"(?:throws\s+[\w., ]+)?\s*(?:\{.*|=>.*|where\b.*|)$")
+_SIG = r"(?P<sig>\((?:[^()]|\([^()]*\))*\))"
+_CLASSY_METHOD = _rx("method", _MODS + r"*(?:[\w<>\[\],.?]+\s+)+?(?P<name>[A-Za-z_]\w*)\s*" + _SIG + r"\s*"
+                               r"(?:async\s+)?(?:throws\s+[\w., ]+)?\s*(?:\{.*|=>.*|;.*|where\b.*|)$")
 _C_RULES = [
     _rx("type", r"(?:typedef\s+)?(?P<k>class|struct|enum(?:\s+class)?|union|namespace)\s+(?P<name>[A-Za-z_]\w*)"
                 r"\s*(?:[:{]|$)"),
@@ -2087,7 +2104,9 @@ CODE_RULES = {
              _rx("macro", r"macro_rules!\s+(?P<name>\w+)")],
     "java": [_CLASSY_TYPE, _CLASSY_METHOD],
     "csharp": [_CLASSY_TYPE, _CLASSY_METHOD],
-    "dart": [_CLASSY_TYPE, _CLASSY_METHOD],
+    "dart": [_CLASSY_TYPE, _CLASSY_METHOD,
+             _rx("function", r"(?:[\w<>\[\],.?]+\s+)+?(?P<name>[A-Za-z_]\w*)\s*" + _SIG + r"\s*"
+                              r"(?:async\s*)?(?:=>.*|\{.*)$")],
     "kotlin": [_CLASSY_TYPE,
                _rx("function", r"(?:@\w+\s+)*" + _MODS + r"*(?:operator\s+|infix\s+|tailrec\s+)*fun\s+(?:<[^>]+>\s*)?"
                                r"(?:[\w<>?,. ]+\.)?(?P<name>\w+)\s*(?P<sig>\([^)]*\)?)")],
@@ -2251,12 +2270,28 @@ def regex_symbols(text: str, lang: str):
     """Símbolos por expressões regulares (aproximação ao estilo ctags). Devolve (resumo, imports, símbolos)."""
     rules = CODE_RULES.get(lang) or []
     lines = text.split("\n")
-    syms, stack = [], []                      # stack: [(indentação, nome)] dos contentores abertos
+    # Linhas LÓGICAS: junta assinaturas/funções partidas em várias linhas (parênteses por fechar) para que
+    # `Future<X> foo(\n  T a,\n)` e `f(\n  a,\n) async {` também entrem no catálogo. Guarda (início, fim,
+    # indentação, texto) para o `end_line` e para a pilha de contentores usar a indentação real.
+    logical = []
+    ln = 0
+    while ln < len(lines):
+        raw = lines[ln]
+        start, buf = ln, raw
+        if raw.strip() and len(raw) <= 400:
+            depth = raw.count("(") - raw.count(")")
+            while depth > 0 and ln + 1 < len(lines) and ln - start < 12:
+                ln += 1
+                nxt = lines[ln]
+                buf += " " + nxt.strip()
+                depth += nxt.count("(") - nxt.count(")")
+        logical.append((start, ln, len(raw) - len(raw.lstrip(" \t")), buf))
+        ln += 1
+    syms, stack = [], []                      # stack: [(indentação, nome, kind)] dos contentores abertos
     c_like = lang in ("c", "cpp")
-    for i, raw in enumerate(lines):
-        if not raw.strip() or len(raw) > 400:
+    for i, end_i, indent, raw in logical:
+        if not raw.strip() or len(raw) > 1200:
             continue
-        indent = len(raw) - len(raw.lstrip(" \t"))
         body = raw.strip()
         if body.startswith(("//", "*", "/*", "#!", "--")) or (body.startswith("#") and not c_like):
             continue
@@ -2270,17 +2305,35 @@ def regex_symbols(text: str, lang: str):
             name = gd["name"]
             if name in _KW or (kind == "method" and not stack) or (kind == "function" and c_like and indent):
                 continue
+            first = body.split(None, 1)[0].strip("(){};,") if body else ""
+            if kind in ("method", "function") and first in _STMT_KW:
+                continue
             k = gd["k"].split()[0].lower() if gd.get("k") else kind
+            if kind == "class" and gd.get("k"):
+                # `abstract interface class Foo` (Dart): o grupo `k` apanha `class`, mas o prefixo
+                # (`abstract`, `interface`, `base`, `mixin class`) diz mais sobre o tipo — guarda-o.
+                prefix = body[: m.start("k")] if m.start("k") > 0 else ""
+                words = set(re.findall(r"[A-Za-z_]\w*", prefix))
+                for special in ("interface", "trait", "protocol"):
+                    if special in words:
+                        k = special
+                        break
             parent = stack[-1][1] if stack and indent > stack[-1][0] else None
+            if kind == "method" and body.rstrip().endswith(";"):
+                # Só métodos abstratos de uma interface (sem modificador, terminados em `;`) entram;
+                # instruções com `;` dentro do corpo de métodos comuns ficam de fora.
+                container = stack[-1][2] if stack else None
+                if container not in ("interface",):
+                    continue
             if lang == "go" and gd.get("recv"):
                 parent, k = gd["recv"].split()[-1].lstrip("*"), "method"
             elif k == "function" and parent:
                 k = "method"
-            syms.append({"name": name, "kind": k, "line": i + 1, "end_line": None,
+            syms.append({"name": name, "kind": k, "line": i + 1, "end_line": end_i + 1,
                          "signature": _clip(gd.get("sig") or "", 110), "parent": parent,
                          "doc": _leading_comment(lines, i)})
             if k in _CONTAINER_KINDS or kind in ("class", "impl", "module"):
-                stack.append((indent, name))
+                stack.append((indent, name, k))
             break
         if len(syms) >= 3000:
             break
@@ -3537,8 +3590,27 @@ def cmd_search(args) -> int:
     kinds = parse_kinds(getattr(args, "kind", None))
     where, params = build_filter(args.type, tags, args.include_superseded, args.include_expired,
                                  any_tags=any_tags, kinds=kinds, path_prefix=getattr(args, "path", None))
-    hits = search_entries(conn, args.query, where, params, limit=max(1, args.limit))
+    # Traz 5× o limite e INTERCALA os documentos: primeiro um segmento por documento, depois os segundos
+    # (até 2 por documento). Sem isto um doc gigante (ROADMAP.md, DECISION-SOM.md) ocupa o top-N e
+    # esconde relatórios/notas irmãs que respondem à mesma pergunta.
+    hits = search_entries(conn, args.query, where, params, limit=max(1, args.limit) * 5)
     rows = _fetch_rows(conn, [h["eid"] for h in hits])
+    if len(hits) > 1:
+        first, second, per_src = [], [], {}
+        for h in hits:
+            r = rows[h["eid"]]
+            if row_kind(r) != "doc" or not r["source"]:
+                first.append(h)
+                continue
+            n = per_src.get(r["source"], 0)
+            if n == 0:
+                first.append(h)
+            elif n == 1:
+                second.append(h)
+            else:
+                continue
+            per_src[r["source"]] = n + 1
+        hits = (first + second)[: max(1, args.limit)]
     snips = snippets_for(conn, args.query, [h["chunk"] for h in hits])
     anchors = anchor_status(conn, root, [h["eid"] for h in hits if row_kind(rows[h["eid"]]) == "note"])
     terms = query_terms(args.query)
@@ -4011,6 +4083,11 @@ def cmd_refs(args) -> int:
     cap = max(1, args.limit)
     files = [r[0] for r in conn.execute("SELECT path FROM code_files WHERE path = ?", (target,))]
     if not files:
+        looks_like_path = ("/" in target or "\\" in target or target.lower().endswith(tuple(CODE_LANGS)))
+        if looks_like_path:
+            raise UsageError(
+                f"{args.target!r} não é um ficheiro do catálogo",
+                "confirma o caminho com `map <pasta>` ou usa o nome de um símbolo (`symbols <nome>`)")
         files = [r[0] for r in conn.execute("SELECT path FROM code_files WHERE path LIKE ? ESCAPE '\\' LIMIT 3",
                                             ("%" + like_escape(target),))]
     defs = []
@@ -4029,7 +4106,7 @@ def cmd_refs(args) -> int:
     else:
         lines = [f"Referências de {args.target!r} — 1 salto, por nome (aproximado: confirma com grep)"]
         for d in defs:
-            lines.append(f"  definido em {d['path']}:{d['line']} ({d['kind']})")
+            lines.append(f"  definido em {d['path']}:{d['line']} ({d['kind']} {d['name']})")
         for item in data:
             lines.append(f"{item['path']}")
             lines.append("  usado por: " + (", ".join(item["used_by"]) or "—"))
@@ -4308,6 +4385,7 @@ def _write_text_atomic(path: str, text: str, mode: int = 0o644) -> None:
 def cmd_export(args) -> int:
     conn, path, backend = connect(args.db)
     entries = conn.execute("SELECT * FROM memory_entries ORDER BY id").fetchall()
+    payload = None
     prov = {r["entry_id"]: r["note"] for r in
             conn.execute("SELECT * FROM provenance").fetchall()}
     edges = conn.execute(
@@ -4388,6 +4466,10 @@ def cmd_export(args) -> int:
         out = os.path.abspath(os.path.expanduser(args.out))
         _write_text_atomic(out, redact(text), mode=0o600)     # conteúdo de memória: como a base, 0600
         emit(f"OK: {len(entries)} registos exportados ({args.format}) para {out}")
+    elif payload is not None:
+        # JSON no stdout: usa o portão que ENCOLHE o objeto (sempre válido) em vez do corte de
+        # bytes do `emit`, que devolvia JSON inválido quando passava dos 48 KB (usa --out p/ tudo).
+        emit_json(payload)
     else:
         emit(text)
     return 0
@@ -5727,6 +5809,17 @@ def run_selftest() -> int:
 
 
 # ------------------------------------------------------------------------ CLI
+def _nonneg_int(value):
+    """Inteiro >= 0 para os argumentos de tamanho/orçamento (negativo é erro de uso, não 'vazio')."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(f"valor inteiro esperado, recebido {value!r}")
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"valor negativo: {n} (usa >= 0)")
+    return n
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError(f"uso inválido ({message})",
@@ -5782,7 +5875,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--path", default=None, help="só registos cuja fonte começa por este caminho")
     sp.add_argument("--tags", default=None, help="filtra por tags (CSV): TODAS têm de estar presentes")
     sp.add_argument("--any-tags", dest="any_tags", default=None, help="filtra por tags (CSV): basta UMA")
-    sp.add_argument("--limit", type=int, default=10, help="máximo de resultados (predef: 10)")
+    sp.add_argument("--limit", type=_nonneg_int, default=10, help="máximo de resultados (predef: 10)")
     sp.add_argument("--full", action="store_true", help="imprime o texto completo de cada resultado")
     sp.add_argument("--w-fts", dest="w_fts", type=float, default=None, help=argparse.SUPPRESS)   # v1–2: sem efeito
     sp.add_argument("--w-vec", dest="w_vec", type=float, default=None, help=argparse.SUPPRESS)   # v1–2: sem efeito
@@ -5791,11 +5884,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_search)
 
     sp = sub.add_parser("get", help="texto completo de registos, por id ou por chave")
-    sp.add_argument("ids", nargs="*", type=int, help="ids dos registos")
+    sp.add_argument("ids", nargs="*", type=_nonneg_int, help="ids dos registos")
     sp.add_argument("--key", action="append", default=None, help="chave de supersessão (repetível)")
-    sp.add_argument("--neighbors", type=int, default=0,
+    sp.add_argument("--neighbors", type=_nonneg_int, default=0,
                     help="traz também N segmentos antes e depois, do mesmo documento")
-    sp.add_argument("--max-chars", dest="max_chars", type=int, default=0, help="corta cada texto a N caracteres")
+    sp.add_argument("--max-chars", dest="max_chars", type=_nonneg_int, default=0, help="corta cada texto a N caracteres")
     sp.add_argument("--provenance", action="store_true", help="mostra a nota de proveniência")
     sp.set_defaults(func=cmd_get)
 
@@ -5806,9 +5899,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--path", default=None, help="só registos cuja fonte começa por este caminho")
     sp.add_argument("--tags", default=None, help="filtra por tags (CSV): TODAS têm de estar presentes")
     sp.add_argument("--any-tags", dest="any_tags", default=None, help="filtra por tags (CSV): basta UMA")
-    sp.add_argument("--budget", type=int, default=DEFAULT_BUDGET,
+    sp.add_argument("--budget", type=_nonneg_int, default=DEFAULT_BUDGET,
                     help="TETO em tokens estimados (predef: 2000) — o que for pouco relevante não entra")
-    sp.add_argument("--top", type=int, default=8, help="máximo de notas completas (predef: 8)")
+    sp.add_argument("--top", type=_nonneg_int, default=8, help="máximo de notas completas (predef: 8)")
     sp.add_argument("--no-sync", dest="no_sync", action="store_true",
                     help="não verificar se o projeto mudou desde a última ingestão")
     sp.add_argument("--include-superseded", action="store_true")
@@ -5817,8 +5910,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("map", help="catálogo do projeto: código (por importância), documentos e notas")
     sp.add_argument("prefix", nargs="?", default=None, help="pasta/caminho para descer (predef: o projeto todo)")
-    sp.add_argument("--budget", type=int, default=1200, help="teto em tokens estimados (predef: 1200)")
-    sp.add_argument("--symbols", type=int, default=6, help="símbolos de topo por ficheiro (predef: 6; 0 = nenhum)")
+    sp.add_argument("--budget", type=_nonneg_int, default=1200, help="teto em tokens estimados (predef: 1200)")
+    sp.add_argument("--symbols", type=_nonneg_int, default=6, help="símbolos de topo por ficheiro (predef: 6; 0 = nenhum)")
     sp.add_argument("--no-sync", dest="no_sync", action="store_true",
                     help="não verificar se o projeto mudou desde a última ingestão")
     sp.set_defaults(func=cmd_map)
@@ -5827,17 +5920,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("query", nargs="?", default=None, help="nome, prefixo ou pedaços do nome")
     sp.add_argument("--path", default=None, help="só deste ficheiro/pasta (sem nome: lista o ficheiro)")
     sp.add_argument("--kind", default=None, help="class · function · method · const · type · …")
-    sp.add_argument("--limit", type=int, default=20, help="máximo de definições (predef: 20)")
+    sp.add_argument("--limit", type=_nonneg_int, default=20, help="máximo de definições (predef: 20)")
     sp.set_defaults(func=cmd_symbols)
 
     sp = sub.add_parser("refs", help="vizinhos a 1 salto de um ficheiro/símbolo: quem o usa e o que ele usa")
     sp.add_argument("target", help="caminho de um ficheiro de código, ou o nome de um símbolo")
-    sp.add_argument("--limit", type=int, default=10, help="máximo por direção (predef: 10)")
+    sp.add_argument("--limit", type=_nonneg_int, default=10, help="máximo por direção (predef: 10)")
     sp.set_defaults(func=cmd_refs)
 
     sp = sub.add_parser("review", help="lista de consolidação: notas desatualizadas, duplicadas, sem chave, longas")
-    sp.add_argument("--limit", type=int, default=8, help="itens por secção (predef: 8)")
-    sp.add_argument("--window", type=int, default=400, help="notas recentes comparadas entre si (predef: 400)")
+    sp.add_argument("--limit", type=_nonneg_int, default=8, help="itens por secção (predef: 8)")
+    sp.add_argument("--window", type=_nonneg_int, default=400, help="notas recentes comparadas entre si (predef: 400)")
     sp.set_defaults(func=cmd_review)
 
     sp = sub.add_parser("reindex", help="reconstrói o índice de busca (e compacta com --vacuum)")
@@ -5846,7 +5939,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("graph", help="travessia de grafo de entidades (CTE recursiva)")
     sp.add_argument("entity", help="nome da entidade raiz")
-    sp.add_argument("--depth", type=int, default=2, help="profundidade máxima (predef: 2)")
+    sp.add_argument("--depth", type=_nonneg_int, default=2, help="profundidade máxima (predef: 2)")
     sp.set_defaults(func=cmd_graph)
 
     sp = sub.add_parser("link", help="cria uma aresta explícita entre entidades")
@@ -5856,7 +5949,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_link)
 
     sp = sub.add_parser("supersede", help="substitui explicitamente um facto por outro")
-    sp.add_argument("id", type=int, help="id do registo a suplantar")
+    sp.add_argument("id", type=_nonneg_int, help="id do registo a suplantar")
     sp.add_argument("--content", required=True, help="novo conteúdo")
     sp.add_argument("--origin", default=None, choices=list(ORIGINS))
     sp.add_argument("--source", default=None)
@@ -5925,7 +6018,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--config", default=None, help="caminho do ingest.json (predef: o da skill local)")
         sp.add_argument("--root", default=None, help="raiz do projeto (predef: a da skill local)")
         sp.add_argument("--only", default=None, help="regras a ingerir (CSV; `code` = só o catálogo de código)")
-        sp.add_argument("--pdf-pages", dest="pdf_pages", type=int, default=0,
+        sp.add_argument("--pdf-pages", dest="pdf_pages", type=_nonneg_int, default=0,
                         help="limita páginas por PDF (0 = todas; útil em testes)")
         sp.add_argument("--full", action="store_true",
                         help="relê todos os ficheiros (ignora o atalho tamanho+mtime) e refaz as referências")
