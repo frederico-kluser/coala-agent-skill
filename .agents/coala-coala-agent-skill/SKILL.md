@@ -1,15 +1,15 @@
 ---
 name: coala-coala-agent-skill
-description: "Memória e catálogo CoALA/SQLite LOCAIS do projeto coala: decisões, factos e procedimentos, documentos ingeridos e mapa do código (símbolos com ficheiro:linha), puxados por níveis (map → recall → search/symbols → get). Use ao começar tarefas não triviais em coala ('o que sabemos sobre…', 'porque decidimos…', 'onde está definido…') e no fim para registar o que for durável e verificado. Sem segredos nem estado volátil."
+description: "Memória e catálogo CoALA/SQLite LOCAIS do projeto coala-agent-skill: decisões, factos e procedimentos, documentos ingeridos e mapa do código (símbolos com ficheiro:linha), puxados por níveis (map → recall → search/symbols → get). Use ao começar tarefas não triviais em coala-agent-skill ('o que sabemos sobre…', 'porque decidimos…', 'onde está definido…') e no fim para registar o que for durável e verificado. Sem segredos nem estado volátil."
 metadata:
   type: coala-project-memory
   technique: coala
-  project: coala
+  project: coala-agent-skill
   engine: "coala.py v3.0.0 (Python 3 stdlib)"
   managed-by: coala-agent-skill
 ---
 
-# Memória e catálogo CoALA — coala
+# Memória e catálogo CoALA — coala-agent-skill
 
 Tudo o que este projeto sabe sobre si próprio vive em `memory/coala.sqlite` (local, só deste projeto) e
 é consultado por um comando — nunca abrindo a base nem um dump:
@@ -37,6 +37,31 @@ sobre o código só com o que a memória diz.
 - Consultas boas são concretas: nomes, ficheiros, identificadores, a frase da tarefa. Reformula e repete —
   procurar várias vezes é o método, não um sinal de falha.
 - O `recall` e o `map` re-sincronizam sozinhos quando o projeto muda (`$COALA sync` força).
+
+## Mais comandos do motor (fora dos níveis)
+
+| Comando | Para quê |
+|---|---|
+| `$COALA where` | que base local é usada e porquê |
+| `$COALA init` | cria/migra o esquema (idempotente, aditivo) |
+| `$COALA sync [--only code] [--dry-run]` | re-ingere os documentos do `ingest.json` + catálogo de código (idempotente) |
+| `$COALA ingest` | alias do `sync` |
+| `$COALA reindex [--vacuum]` | reconstrói o índice BM25F (e compacta a base) |
+| `$COALA review` | fila de consolidação: âncoras desatualizadas, quase-duplicadas, sem chave, longas |
+| `$COALA graph <entidade> [--depth 2]` | travessia do grafo de entidades (CTE recursiva) |
+| `$COALA link <src> <rel> <dst>` | cria uma aresta explícita entre entidades |
+| `$COALA export [--format md\|json\|jsonl] [--out F]` | dump completo (segredos mascarados); usa `--out` acima de 48 KB |
+| `$COALA import --from <db> \| --jsonl <f> [--dry-run]` | copia registos de outra base/JSONL (idempotente, preserva histórico) |
+| `$COALA backup [--out F]` · `$COALA restore --from F --yes` | snapshot consistente e reposição (guarda a base atual antes) |
+| `$COALA forget --tag T [--dry-run]` | APAGA de verdade os registos da tag (irreversível; ensaia com `--dry-run`) |
+| `$COALA supersede <id> --content "…"` | substitui explicitamente um facto (o antigo fica no histórico) |
+| `$COALA --selftest` | testes determinísticos OFFLINE em base temporária (não toca na memória real) |
+
+- Flags globais em qualquer posição: `--db <ficheiro>` e `--json`; `--db`/`COALA_DB` exige uma pasta que
+  já exista (um caminho errado falha em vez de criar uma memória vazia).
+- `search` intercala documentos (no máximo 2 segmentos por ficheiro) para um documento gigante não
+  esconder os restantes; `--limit` controla o total.
+- Números negativos (`--budget`, `--limit`, `--top`, `--depth`, …) são erro de uso (exit 2), não «vazio».
 
 ## Aprender (no fim da tarefa)
 
