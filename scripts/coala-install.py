@@ -138,6 +138,23 @@ def read_text(p: str) -> str:
         return fh.read()
 
 
+def _inside_project(root: str, path: str) -> bool:
+    """`path` resolve (seguindo symlinks) para dentro da raiz do projeto?"""
+    r = os.path.normcase(os.path.realpath(os.path.abspath(root)))
+    p = os.path.normcase(os.path.realpath(os.path.abspath(path)))
+    return p == r or p.startswith(r + os.sep)
+
+
+def guard_target(root: str, path: str, what: str = "destino") -> None:
+    """Recusa criar/escrever fora do projeto. Sem isto um `.agents`, `.agents/<skill>`, `memory/` ou
+    `.agents/skills` que seja symlink para fora fazia o instalador escrever fora da raiz (sem aviso)."""
+    if not _inside_project(root, path):
+        raise CoalaError(
+            f"{what} aponta para FORA do projeto: {path}",
+            "remove o symlink (`.agents`, `.agents/<skill>`, `memory/` ou `.agents/skills`) e repete;"
+            " a memória CoALA nunca escreve fora do projeto")
+
+
 def write_text(p: str, s: str) -> None:
     with open(p, "w", encoding="utf-8", newline="\n") as fh:    # LF em qualquer SO (o modo texto do Windows
         fh.write(s)                                             # gravaria CRLF no AGENTS.md/CLAUDE.md)
@@ -154,6 +171,26 @@ def foreign_coala(root: str) -> list:
 def installed_skills(root: str) -> list:
     """Memórias instaladas no projeto (pastas reais com manifesto; o symlink de compatibilidade não conta)."""
     return E.memory_skills_in(os.path.join(root, ".agents"))
+
+
+def legacy_skill_dirs(root: str) -> list:
+    """Skills de memória pré-manifesto: `<raiz>/.agents/<nome>-agent-skill/scripts/coala.py` sem coala.json.
+    Sem esta deteção, `install` criava uma SEGUNDA memória ao lado da antiga (dois donos do conhecimento)."""
+    agents = os.path.join(root, ".agents")
+    try:
+        names = sorted(os.listdir(agents))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        d = os.path.join(agents, n)
+        if not E.is_memory_skill(n) or not os.path.isdir(d):
+            continue
+        if os.path.isfile(os.path.join(d, E.MANIFEST_NAME)):
+            continue
+        if os.path.isfile(os.path.join(d, "scripts", "coala.py")):
+            out.append(os.path.realpath(d))
+    return out
 
 
 def version_tuple(v) -> tuple:
@@ -174,6 +211,19 @@ def upgrade_reasons(skill_dir: str) -> list:
     ver = ver or (local if local != "?" else None)
     if version_tuple(ver) < (3,):
         out.append(f"motor v{ver or '?'} (< 3: sem catálogo de código nem BM25F)")
+    else:
+        # Mesma versão, conteúdo diferente: o global já foi corrigido mas esta cópia vendorizada é a antiga.
+        # (só quando o ficheiro local está INTACTO segundo o manifesto — um motor personalizado não é "antigo",
+        # é decisão do dono; esse só muda com --force.)
+        eng = os.path.join(skill_dir, "scripts", "coala.py")
+        local_bytes, global_bytes = read_bytes(eng), read_bytes(ENGINE_SRC)
+        if local_bytes is not None and global_bytes is not None and local_bytes != global_bytes:
+            try:
+                managed = (load_manifest(skill_dir).get("managed") or {}).get("scripts/coala.py")
+            except CoalaError:
+                managed = None
+            if managed is not None and sha_bytes(local_bytes) == managed:
+                out.append("motor atualizado no global mas ainda não vendorizado (conteúdo novo)")
     return out
 
 
@@ -392,6 +442,8 @@ def project_root_arg(value: str) -> str:
         raise UsageError(f"{root} não é um diretório", "indica a raiz do projeto em --project")
     if root in ("/", os.path.realpath(os.path.expanduser("~"))):
         raise UsageError(f"recuso instalar em {root}", "indica a pasta de um projeto concreto")
+    if os.path.dirname(root) == root:                    # raiz de um disco (C:\, /mnt, etc.)
+        raise UsageError(f"recuso instalar na raiz do disco: {root}", "indica a pasta de um projeto concreto")
     return root
 
 
@@ -400,9 +452,9 @@ def cmd_install(args) -> int:
     faz o `upgrade` — o resultado é o mesmo, qualquer que seja o comando por onde se entra."""
     root = project_root_arg(args.project)
     existing = installed_skills(root)
-    if len(existing) == 1 and upgrade_reasons(existing[0]):
-        out(f"coala-install — {root} tem a versão antiga ({'; '.join(upgrade_reasons(existing[0]))}):"
-            " a fazer o upgrade")
+    hard = [r for r in (upgrade_reasons(existing[0]) if len(existing) == 1 else []) if "conteúdo novo" not in r]
+    if hard:
+        out(f"coala-install — {root} tem a versão antiga ({'; '.join(hard)}): a fazer o upgrade")
         out("\n".join(upgrade_project(root, args)))
         return 0
     out("\n".join(install_project(root, args)))
@@ -434,6 +486,12 @@ def install_project(root: str, args) -> list:
         raise UsageError(f"já existe outra memória CoALA neste projeto: {other}",
                          f"um projeto = uma memória; se é a versão antiga: `{INSTALLER_CMD} upgrade --project "
                          f"{root}`; se foi instalada com outro nome: --name {project_of_skill(other)}")
+    legacy = legacy_skill_dirs(root)
+    if legacy and not getattr(args, "allow_legacy", False):
+        raise UsageError(
+            f"encontrei uma memória CoALA antiga SEM manifesto em {os.path.relpath(legacy[0], root)}",
+            f"migra-a com `{INSTALLER_CMD} upgrade --project {root}` — instalar agora criava uma"
+            " segunda memória com dois donos do mesmo conhecimento")
     old = load_manifest(skill_dir)
     managed_old = old.get("managed") or {}
     policy = args.git_policy or old.get("git_policy") or "ignore"
@@ -472,6 +530,7 @@ def install_project(root: str, args) -> list:
                       (os.path.join(".agents", skill, "references"), None),
                       (os.path.join(".agents", skill, "memory"), 0o700)):
         p = os.path.join(root, rel)
+        guard_target(root, p, f"pasta {rel}")
         if not os.path.isdir(p):
             actions.append(("mkdir", p, mode))
         elif mode is not None and E.POSIX_MODES and mode_of(p) != mode:   # no Windows o modo nunca «pega»:
@@ -479,6 +538,7 @@ def install_project(root: str, args) -> list:
     managed_new = {}
     for rel, data in desired.items():
         p = os.path.join(skill_dir, rel)
+        guard_target(root, p, f"ficheiro gerido {rel}")
         cur = read_bytes(p)
         if cur is None:
             actions.append(("write", p, data, None))
@@ -496,9 +556,11 @@ def install_project(root: str, args) -> list:
             if rel in managed_old:
                 managed_new[rel] = managed_old[rel]
     if ingest_new is not None:
+        guard_target(root, ingest_path, "ingest.json")
         actions.append(("write", ingest_path, ingest_new, None))
 
     db = os.path.join(skill_dir, *E.DB_SUBPATH)
+    guard_target(root, db, "base de dados")
     if not os.path.isfile(db):
         actions.append(("init-db", db))
     else:
@@ -513,6 +575,7 @@ def install_project(root: str, args) -> list:
 
     if not args.no_register:
         for link, target in registration_links(root, skill_dir):
+            guard_target(root, link, "registo para agentes")
             if os.path.islink(link):
                 if os.path.realpath(link) == os.path.realpath(skill_dir):
                     continue
@@ -700,8 +763,15 @@ def upgrade_project(root: str, args) -> list:
     """
     skills = installed_skills(root)
     if not skills:
-        raise DependencyError(f"não há memória CoALA instalada em {root}",
-                              f"instala-a: {INSTALLER_CMD} install --project {root}")
+        legacy = legacy_skill_dirs(root)
+        if len(legacy) == 1:
+            skills = legacy                    # instalação pré-manifesto: migra como se fosse "versão antiga"
+        elif len(legacy) > 1:
+            raise UsageError(f"há {len(legacy)} memórias CoALA antigas sem manifesto em {root}/.agents",
+                             "junta-as (`coala.py import --from`) e deixa só uma antes do upgrade")
+        else:
+            raise DependencyError(f"não há memória CoALA instalada em {root}",
+                                  f"instala-a: {INSTALLER_CMD} install --project {root}")
     if len(skills) > 1:
         raise UsageError(f"há {len(skills)} memórias CoALA em {root}/.agents "
                          f"({', '.join(os.path.basename(x) for x in skills)})",
@@ -728,10 +798,13 @@ def upgrade_project(root: str, args) -> list:
         pass
 
     opts = _Opts()
+    # `--force` só para motores/nomes REALMENTE antigos: uma atualização de conteúdo com a mesma versão
+    # atualiza os ficheiros geridos-intactos e PRESERVA personalizações (sem .bak, sem as sobrescrever).
+    hard = [r for r in reasons if "conteúdo novo" not in r]
     opts.__dict__.update(name=project, git_policy=getattr(args, "git_policy", None),
                          agents_md=getattr(args, "agents_md", "auto"), no_register=False, no_sync=True,
-                         dry_run=dry, force=bool(reasons) or bool(getattr(args, "force", False)),
-                         allow_foreign=True, quiet_doctor=True)
+                         dry_run=dry, force=bool(hard) or bool(getattr(args, "force", False)),
+                         allow_foreign=True, quiet_doctor=True, allow_legacy=True)
     if dry:
         plan = []
         if os.path.isfile(db) and reasons:
@@ -766,12 +839,15 @@ def upgrade_project(root: str, args) -> list:
                              "corre o `doctor --deep` do motor antigo antes de atualizar")
         done.append(f"backup da base ({n} registos) → {os.path.join('memory', 'backups', os.path.basename(bk))}")
     if old != new:
+        guard_target(root, new_dir, "pasta renomeada")
         os.rename(old_dir, new_dir)
         done.append(f"renomeado .agents/{old} → .agents/{new}")
         if compat:
+            guard_target(root, os.path.join(root, ".agents", old), "symlink de compatibilidade")
             os.symlink(new, os.path.join(root, ".agents", old))
             done.append(f"symlink de compatibilidade .agents/{old} → {new}")
     for link in stale:
+        guard_target(root, link, "registo antigo")
         os.remove(link)
         done.append(f"registo antigo removido: {os.path.relpath(link, root)}")
     if old != new:
@@ -779,7 +855,14 @@ def upgrade_project(root: str, args) -> list:
             done.append(f"caminhos atualizados em {f}")
     lines.append(f"ARRUMADO — {len(done)} passo(s):")
     lines += [f"  · {x}" for x in done]
-    lines += ["  " + ln for ln in install_project(root, opts) if not ln.startswith("Usar: ")]
+    try:
+        install_lines = install_project(root, opts)
+    except CoalaError as exc:
+        raise CoalaError(
+            f"upgrade interrompido a meio — estado PARCIAL (pasta/symlink/AGENTS.md podem já ter mudado): {exc}",
+            f"corrige o problema e repete `{INSTALLER_CMD} upgrade --project {root}` (é idempotente);"
+            " se houve backup da base, está em memory/backups/")
+    lines += ["  " + ln for ln in install_lines if not ln.startswith("Usar: ")]
 
     engine = os.path.join(new_dir, "scripts", "coala.py")
     db = os.path.join(new_dir, *E.DB_SUBPATH)
@@ -799,7 +882,7 @@ def upgrade_project(root: str, args) -> list:
     r = run_engine(engine, db, "--json", "doctor")
     try:
         d = json.loads(r.stdout)
-        lines.append(f"  doctor final: {d['fails']} falha(s) · {d['warns']} aviso(s)")
+        lines.append(f"  doctor final da base: {d['fails']} falha(s) · {d['warns']} aviso(s)")
         lines += [f"    {c['level']} {c['check']}: {c['detail']}" for c in d["checks"] if c["level"] in ("FAIL", "WARN")]
     except (ValueError, KeyError):
         lines.append(f"  doctor final: saída inesperada ({(r.stderr or r.stdout)[-200:]})")
@@ -866,7 +949,7 @@ def cmd_upgrade(args) -> int:
 
 # ---------------------------------------------------------------------- doctor
 def install_checks(root: str) -> tuple:
-    skills = installed_skills(root)
+    skills = installed_skills(root) or legacy_skill_dirs(root)   # pré-manifesto continua diagnosticável
     if not skills:
         raise DependencyError(f"não há memória CoALA instalada em {root}",
                               f"instala-a: {INSTALLER_CMD} install --project {root}")
@@ -916,9 +999,10 @@ def install_checks(root: str) -> tuple:
     if local_engine == glob_engine:
         add("OK", "motor vs global", f"idêntico (v{E.ENGINE_VERSION})")
     else:
-        add("WARN", "motor vs global",
-            f"local v{E.engine_version_of(os.path.join(skill_dir, 'scripts', 'coala.py'))} ≠ global v{E.ENGINE_VERSION}",
-            f"atualiza: {INSTALLER_CMD} install --project {root}")
+        lv = E.engine_version_of(os.path.join(skill_dir, "scripts", "coala.py"))
+        detail = (f"local v{lv} ≠ global v{E.ENGINE_VERSION}" if lv != E.ENGINE_VERSION else
+                  f"conteúdo local ≠ global (ambos v{E.ENGINE_VERSION}); a cópia vendorizada está atrasada")
+        add("WARN", "motor vs global", detail, f"atualiza: {INSTALLER_CMD} install --project {root}")
     for n in ("ingest.json", "SKILL.md"):
         add("OK" if os.path.isfile(os.path.join(skill_dir, n)) else "FAIL", n,
             "presente" if os.path.isfile(os.path.join(skill_dir, n)) else "em falta")
@@ -945,6 +1029,9 @@ def install_checks(root: str) -> tuple:
         if not os.path.lexists(link):
             add("WARN", "registo para agentes", f"{rel} em falta",
                 f"instala sem --no-register: {INSTALLER_CMD} install --project {root}")
+        elif not os.path.islink(link):
+            add("FAIL", "registo para agentes", f"{rel} existe e NÃO é um symlink",
+                f"remove {rel} e reinstala: {INSTALLER_CMD} install --project {root}")
         elif os.path.realpath(link) != os.path.realpath(skill_dir):
             add("FAIL", "registo para agentes",
                 f"{rel} não resolve para {skill}" + (" (symlink quebrado)" if not os.path.exists(link)
@@ -974,7 +1061,18 @@ def install_checks(root: str) -> tuple:
 
 def cmd_doctor(args) -> int:
     root = project_root_arg(args.project)                # raiz inválida → erro de uso (exit 2), não exit 3
-    skill_dir, checks = install_checks(root)
+    try:
+        skill_dir, checks = install_checks(root)
+    except CoalaError as exc:
+        # Um coala.json corrompido não pode fazer o doctor sair com stderr e ZERO JSON: reporta-o
+        # como FAIL e continua com as verificações da base.
+        skills = installed_skills(root)
+        if not skills:
+            raise
+        skill_dir = skills[0]
+        checks = [{"level": "FAIL", "check": "manifesto coala.json",
+                   "detail": f"corrompido/ilegível: {exc}",
+                   "solution": "repõe o coala.json a partir do git ou reinstala com install --force"}]
     db = os.path.join(skill_dir, *E.DB_SUBPATH)
     r = run_engine(os.path.join(skill_dir, "scripts", "coala.py"), db, "--json", "doctor")
     try:
@@ -1015,8 +1113,11 @@ def cmd_list(args) -> int:
         cands = [base] + [os.path.join(base, n) for n in sorted(os.listdir(base))
                           if os.path.isdir(os.path.join(base, n))]
         for proj in cands:
-            for s in installed_skills(proj):
-                man = load_manifest(s)
+            for s in (installed_skills(proj) or legacy_skill_dirs(proj)):
+                try:
+                    man, man_err = load_manifest(s), None
+                except CoalaError as exc:
+                    man, man_err = {}, str(exc)
                 db = os.path.join(s, *E.DB_SUBPATH)
                 active = size = None
                 if os.path.isfile(db):
@@ -1029,10 +1130,13 @@ def cmd_list(args) -> int:
                         c.close()
                     except sqlite3.Error:
                         active = "?"
+                reasons = upgrade_reasons(s)
+                if man_err:
+                    reasons = reasons + [f"manifesto corrompido ({man_err[:120]})"]
                 rows.append({"project": proj, "skill": os.path.basename(s),
                              "engine": (man.get("engine") or {}).get("version"),
                              "git_policy": man.get("git_policy"), "active": active, "bytes": size,
-                             "needs_upgrade": upgrade_reasons(s)})
+                             "needs_upgrade": reasons, "manifest_error": man_err})
             f = foreign_coala(proj)
             if f:
                 foreign_rows.append({"project": proj, "evidence": os.path.relpath(f[0], proj)})
@@ -1045,8 +1149,10 @@ def cmd_list(args) -> int:
     for r in rows:
         mb = f"{(r['bytes'] or 0) / (1024 * 1024):.1f} MB"
         lines.append(f"  {'⚠' if r['needs_upgrade'] else '·'} {r['project']} → .agents/{r['skill']} · motor"
-                     f" v{r['engine']} · {r['active']} ativos · {mb} · git {r['git_policy']}"
-                     + (" · ANTIGA" if r["needs_upgrade"] else ""))
+                     f" v{r['engine'] or '?'} · {r['active'] if r['active'] is not None else '?'} ativos · {mb}"
+                     f" · git {r['git_policy'] or '?'}"
+                     + (" · ANTIGA" if r["needs_upgrade"] else "")
+                     + (" · MANIFESTO CORROMPIDO" if r.get("manifest_error") else ""))
     for f in foreign_rows:
         lines.append(f"  ◦ {f['project']} — topologia própria ({f['evidence']}); não gerida por este instalador")
     out("\n".join(lines))
@@ -1343,6 +1449,95 @@ def run_selftest() -> int:
               untouched and "plano" in o10 and "em dia" in o10 and "arrumado" in o11
               and sorted(i["skill"] for i in lst2) == ["legado-tres" + SUFFIX, new1]
               and not any(i["needs_upgrade"] for i in lst2), o11[-300:])
+
+        # 28–29. mesma versão, conteúdo novo no global: detetado; motor personalizado NÃO é "antigo"
+        same_proj = os.path.join(tmp, "mesma-verso")
+        fake = os.path.join(same_proj, ".agents", "mesma-verso" + SUFFIX)
+        os.makedirs(os.path.join(fake, "scripts"))
+        shutil.copy2(ENGINE_SRC, os.path.join(fake, "scripts", "coala.py"))
+        eng_sha = sha_bytes(read_bytes(os.path.join(fake, "scripts", "coala.py")))
+        with open(os.path.join(fake, "coala.json"), "w", encoding="utf-8", newline="\n") as fh:
+            json.dump({"coala_manifest": MANIFEST_VERSION, "project": "mesma-verso",
+                       "skill": "mesma-verso" + SUFFIX, "engine": {"file": "scripts/coala.py",
+                       "version": E.ENGINE_VERSION}, "schema_version": E.SCHEMA_VERSION,
+                       "git_policy": "ignore", "managed": {"scripts/coala.py": eng_sha}}, fh)
+        newer = os.path.join(tmp, "coala-global-novo.py")
+        shutil.copy2(ENGINE_SRC, newer)
+        with open(newer, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write("\n# marcador de global mais novo (mesma versão)\n")
+        old_src = ENGINE_SRC
+        try:
+            globals()["ENGINE_SRC"] = newer
+            drift = upgrade_reasons(fake)
+            _c, lj = _capture(cmd_list, _A(root=[same_proj], json=True))
+            listed = json.loads(lj)["installations"][0]["needs_upgrade"]
+            with open(os.path.join(fake, "scripts", "coala.py"), "a", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n# personalização local do dono\n")
+            custom = upgrade_reasons(fake)
+        finally:
+            globals()["ENGINE_SRC"] = old_src
+        check("28 mesmo motor v3.0.0 com conteúdo novo é detetado (upgrade --all/list não mentem «em dia»)",
+              any("conteúdo novo" in r for r in drift) and any("conteúdo novo" in r for r in listed), str(drift))
+        check("29 motor personalizado localmente NÃO é tratado como conteúdo novo (só --force o substitui)",
+              not any("conteúdo novo" in r for r in custom), str(custom))
+
+        # 30. manifesto corrompido não aborta o `list --json` (marca e continua)
+        bad_proj = os.path.join(tmp, "corrompido")
+        bad = os.path.join(bad_proj, ".agents", "corrompido" + SUFFIX)
+        os.makedirs(os.path.join(bad, "scripts"))
+        with open(os.path.join(bad, "coala.json"), "w", encoding="utf-8") as fh:
+            fh.write("{isto nao e json")
+        _c, bj = _capture(cmd_list, _A(root=[bad_proj], json=True))
+        parsed = json.loads(bj)
+        check("30 list --json não aborta com manifesto corrompido (marca o projeto e continua)",
+              parsed["installations"] and parsed["installations"][0].get("manifest_error")
+              and any("manifesto corrompido" in r for r in parsed["installations"][0]["needs_upgrade"]), bj[:300])
+
+        # 31. symlink de `.agents` para fora do projeto: recusa (não escreve fora da raiz)
+        outside = os.path.join(tmp, "fora-do-projeto")
+        esc_proj = os.path.join(tmp, "escape")
+        os.makedirs(outside)
+        os.makedirs(esc_proj)
+        os.symlink(outside, os.path.join(esc_proj, ".agents"))
+        try:
+            _capture(cmd_install, _A(project=esc_proj, no_sync=True))
+            escaped = True
+        except CoalaError:
+            escaped = False
+        check("31 symlink `.agents` → fora do projeto é RECUSADO (nada é escrito fora da raiz)",
+              not escaped and not os.listdir(outside), str(os.listdir(outside)))
+
+        # 32. registo que existe mas NÃO é symlink: doctor dá FAIL (antes: crash em os.readlink)
+        sk32 = os.path.join(leg, ".agents", "skills", new1)
+        if os.path.lexists(sk32):
+            os.remove(sk32)
+        os.makedirs(sk32, exist_ok=True)
+        try:
+            _sd32, checks32 = install_checks(leg)
+            crash32 = False
+        except OSError:
+            crash32, checks32 = True, []
+        bad32 = [c for c in checks32 if c["level"] == "FAIL" and "NÃO é um symlink" in c["detail"]]
+        check("32 doctor trata registo que existe mas não é symlink (FAIL explícito, sem crash)",
+              not crash32 and bool(bad32), f"crash={crash32} checks={len(checks32)}")
+
+        # 33. instalação pré-manifesto: `install` recusa criar uma 2.ª memória; `upgrade` migra-a
+        legacy_proj = os.path.join(tmp, "legado-sem-manifesto")
+        oldleg = os.path.join(legacy_proj, ".agents", "velho-agent-skill")
+        os.makedirs(os.path.join(oldleg, "scripts"))
+        shutil.copy2(ENGINE_SRC, os.path.join(oldleg, "scripts", "coala.py"))
+        with open(os.path.join(legacy_proj, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("# Velho\n\nMemória antiga sem manifesto.\n")
+        try:
+            _capture(cmd_install, _A(project=legacy_proj, no_sync=True))
+            refused33 = False
+        except UsageError:
+            refused33 = True
+        _c, _o33 = _capture(cmd_upgrade, _A(project=legacy_proj, no_sync=False))
+        newleg = os.path.join(legacy_proj, ".agents", "velho" + SUFFIX)
+        check("33 instalação pré-manifesto: install recusa 2.ª memória; upgrade migra e cria manifesto",
+              refused33 and os.path.isdir(newleg)
+              and os.path.isfile(os.path.join(newleg, "coala.json")), _o33[-250:])
     except Exception as exc:  # pragma: no cover
         check("28 erro inesperado no selftest (extra — só aparece em falha)", False, repr(exc))
     finally:
