@@ -19,11 +19,10 @@ Marcadores do template: `{{SKILL}}`, `{{PROJECT}}`, `{{ENGINE_VERSION}}`, `{{RUL
 `ingest.json`), `{{REFS}}` (ficheiros em `references/`, descrição = 1.º cabeçalho),
 `{{GIT_POLICY}}`, `{{INSTALLER}}`. O SKILL.md renderizado não tem datas → re-render idempotente.
 
-Secções da skill local (v3 — curta de propósito, ~90 linhas): contrato (a memória é o ponto de entrada; o
-código é a verdade) · puxar por níveis (map → recall → search/symbols/refs → get → ficheiro) · aprender (só
-o que é durável, verificado e novo; `--key`; citar ficheiros) · regras de ouro · material do projeto ·
-manutenção · referências locais. O resto dos comandos está em `coala.py --help`: uma skill compacta é
-mais usada e mais barata do que uma exaustiva (`pesquisa-2026-10.md` §4.1).
+A skill local orienta o agente por níveis. `recall` recebe fase, caminho, símbolo e orçamento.
+`search`, `symbols`, `refs` e `get --provenance` permitem conferir o contexto. O agente confirma a
+fonte antes de agir e usa `propose`, `review`, `promote` ou `reject` para consolidar aprendizado.
+O bloco curto de `AGENTS.md` e `CLAUDE.md` é gerado por `agents_block` no instalador.
 
 ## Derivação a partir da implementação de referência (ondokai)
 

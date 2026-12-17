@@ -17,7 +17,7 @@ LLM atuais — daí a sua adoção como esqueleto deste motor de memória.
 
 | Memória | Conteúdo | Natureza | Materialização aqui (por projeto) |
 |---|---|---|---|
-| **Working Memory** | o que o agente está a "pensar" agora | transitória, contexto ativo | `recall` → pacote sob um teto de tokens: notas por extenso + ponteiros para documentos e código |
+| **Working Memory** | o que o agente está a "pensar" agora | transitória, contexto ativo | `recall` → pacote sob um teto de tokens: trechos aplicáveis + ponteiros para documentos e código |
 | **Memória Episódica** | experiências passadas, eventos, resultados | temporalmente ancorada | `memory_entries` (`episodic`) com `recorded_at`/`source` |
 | **Memória Semântica** | factos sobre o mundo, abstraídos das experiências | atemporal | `memory_entries` (`semantic`) + supersessão/bitemporalidade + documentos ingeridos (`kind=doc`) + cartões de código (`kind=code`) |
 | **Memória Procedimental** | *como* fazer coisas: regras, skills, código, contratos | executável | `memory_entries` (`procedural`) + a própria skill local (`SKILL.md`, `scripts/`) |
@@ -39,7 +39,7 @@ No CoALA, o agente escolhe ações num espaço estruturado:
   - **Reasoning** — gerar pensamentos/decisões a partir da working memory (o LLM);
   - **Retrieval** — consultar memória de longo prazo e popular a working memory, por níveis
     (`map` → `recall` → `search`/`symbols`/`refs` → `get`);
-  - **Learning** — consolidar informação nova na memória de longo prazo (`add`, `supersede`, `sync`, `review`).
+  - **Learning** — consolidar informação nova na memória de longo prazo (`propose`, `review`, `promote`, `reject`, `sync`).
 - **Ações externas** (grounding): digitais (terminal, APIs, bases de dados), dialógicas (humanos,
   outros agentes) e físicas (robótica).
 
@@ -92,3 +92,9 @@ execução, com as observações a voltar à working memory. Na skill local isto
   `pesquisa-2026-10.md` §4 e §6 para o que ficou por provar.
 - Memória persistente amplifica erros: daí `origin_class` + proveniência + supersessão obrigatória
   para atualizações, e redação de segredos em toda a saída.
+
+## Implementação atual
+
+O motor 4 distingue o catálogo reproduzível das interpretações do agente. O catálogo acompanha a
+árvore, as propostas esperam validação e a memória de trabalho filtra por etapa e evidência.
+Veja [arquitetura e avaliação](arquitetura-v4.md) e [esquema e comandos](schema.md).

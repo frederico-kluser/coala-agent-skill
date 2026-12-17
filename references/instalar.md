@@ -112,7 +112,7 @@ O `doctor` do instalador cobre: convenção de nome, manifesto, ficheiros gerido
 motor local × global, `ingest.json`, `.gitignore` e `git check-ignore`/`ls-files`, registo por symlinks,
 bloco no AGENTS.md/CLAUDE.md (incluindo blocos **duplicados ou truncados** — o `install` repara e
 deduplica); e, pelo motor local: runtime, nome da skill, permissões, WAL, `quick_check`, esquema
-v4 e versão do índice, FTS5 `integrity-check`, chunks↔índice, órfãos, cadeia de supersessão, ≤ 1 versão
+v5 e versão do índice, FTS5 `integrity-check`, chunks↔índice, órfãos, cadeia de supersessão, ≤ 1 versão
 ativa por chave, proveniência, catálogo de código, âncoras das notas, contagens e **frescura**
 (ficheiros × última sincronização).
 
@@ -120,7 +120,7 @@ ativa por chave, proveniência, catálogo de código, âncoras das notas, contag
 
 É feita pela skill local (ver o `SKILL.md` gerado), por níveis: `map` (o que existe) → `recall` no início
 de uma tarefa não trivial (notas + ponteiros) → `search`/`symbols`/`refs` → `get <id>` → abrir o ficheiro.
-No fim, `add`/`supersede` para o que for durável, verificado e novo. O `recall` e o `map` re-sincronizam
+No fim, usa `propose`, `review` e `promote --result` para conhecimento novo e verificado. O `recall` e o `map` re-sincronizam
 sozinhos quando o projeto muda; `review` lista o que consolidar. `--tags a,b` exige todas as tags;
 `--any-tags a,b` basta uma; `--kind note|doc|code` escolhe a espécie.
 
@@ -131,7 +131,7 @@ Depois de mudar o motor ou o template nesta skill global: `$INST install --proje
 alterações próprias é preservado (WARN no doctor) até `--force`.
 
 Projetos com a **versão antiga** — pasta `<p>-coala-memory-agent-skill`, `<p>-memory-agent-skill` ou
-`<p>-agent-skill` (sem a técnica), ou motor < 3 — arrumam-se com o `upgrade` (skill
+`<p>-agent-skill` (sem a técnica), ou motores 1 a 3, mesmo com pasta atual — arrumam-se com o `upgrade` (skill
 `coala-upgrade-agent-skill`):
 
 ```bash
@@ -145,7 +145,14 @@ O `upgrade` aceita também `--name <p>` (fixar/normalizar o nome da skill durant
 `--no-compat-link` (sem symlink de compatibilidade). O `doctor` e o `list` aceitam `--json`
 (saída para tooling); nos restantes comandos o `--json` é erro de uso (exit 2).
 
-Nada é apagado: a base fica em `memory/backups/coala-pre-upgrade-<data>.sqlite`, ficheiros geridos
+O ensaio faz a migração numa cópia descartável e recusa esquemas mais recentes. O motor 4 usa
+esquema 5. Um projeto pré-manifesto com uma única instalação reconhecida entra no mesmo fluxo.
+Após a migração o instalador confere os registos anteriores contra o snapshot. O `ingest.json`
+continua a pertencer ao projeto. Usa `review` e `get <id> --provenance` para verificar decisões.
+O `add` com texto novo na mesma chave gera uma proposta pendente. A ativação exige validação.
+Ver `arquitetura-v4.md` e `schema.md`.
+
+A base anterior fica em `memory/backups/coala-pre-upgrade-<data>.sqlite`, ficheiros geridos
 personalizados em `.bak-<data>`, e o symlink `.agents/<antigo> → <novo>` mantém a funcionar os caminhos
 que o projeto tenha escritos em código ou documentos (o upgrade lista-os). Repetir é NO-OP.
 
@@ -181,10 +188,10 @@ Não há comando de desinstalação — remoção é decisão humana:
 | `nenhuma memória CoALA local encontrada …` (exit 3) | projeto sem instalação, ou comando fora do projeto | `$INST install --project <raiz>` ou corre dentro do projeto |
 | `há mais do que uma memória CoALA em …/.agents` (exit 2) | duas pastas de memória (com `coala.json`) | mantém uma; `--db` para escolher |
 | doctor `WARN nome da skill` / `versão` | instalação de uma versão antiga | `$INST upgrade --project <p>` |
-| nota com `⚠ <ficheiro> mudou desde que esta nota foi escrita` | o ficheiro citado mudou | confirmar no código; se a nota já não vale, `supersede <id>` (`$COALA review` lista todas) |
+| nota com `⚠ <ficheiro> mudou desde que esta nota foi escrita` | o ficheiro citado mudou | confirmar no código; se a nota já não vale, `supersede <id> --source … --result … --content …` após validar |
 | `o projeto já tem uma memória CoALA própria …` | topologia própria (ex. ondokai) | não instalar; `--allow-foreign` só de propósito |
 | doctor `WARN frescura` | o projeto mudou desde a última sincronização | `$COALA sync` |
 | doctor falha num clone fresco (base em falta) | base não versionada (política `ignore`) | `$COALA sync` antes de verificar |
 | doctor `FAIL git ignora a base` | `.gitignore` alterado/removido | `$INST install --project <p>` repõe |
-| doctor `FAIL uma versão ativa por chave` | escrita externa à base | `supersede` as versões a mais ou `restore` |
+| doctor `FAIL uma versão ativa por chave` | escrita externa à base | confere o backup e usa `restore` para recuperar o estado íntegro |
 | `conflito (personalizado, preservado)` | editaste um ficheiro gerido | mantém, ou `--force` (fica `.bak`) |

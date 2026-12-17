@@ -8,31 +8,45 @@ Mede se a busca encontra um registo a partir de termos do próprio registo, em q
 com semente fixa. Serve para comparar motores/variantes na MESMA base — foi assim que se mediu que o canal
 vetorial hashing-256 das v1–2 degradava o BM25 (references/pesquisa-2026-10.md).
 
-A base é ABERTA PARA ESCRITA pelo motor (migração de esquema): passa sempre uma CÓPIA, nunca a base viva:
+Usa uma CÓPIA (motores antigos migram a base em disco). O motor atual trabalha em memória:
     python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)" \
         <projeto>/.agents/<skill>/memory/coala.sqlite /caminho/copia.sqlite
     python3 scripts/dev/retrieval-bench.py scripts/coala.py /caminho/copia.sqlite [N=200]
 
 Limite: as consultas são léxicas por construção (favorecem o BM25); não mede paráfrases.
 """
+import argparse
 import collections
+import json
+from pathlib import Path
 import importlib.util
 import random
 import re
 import sys
 import time
 
-if len(sys.argv) < 3:
-    sys.exit(__doc__)
-eng_path, db = sys.argv[1], sys.argv[2]
-N = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 200
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("engine")
+parser.add_argument("db")
+parser.add_argument("n", nargs="?", type=int, default=200)
+parser.add_argument("--seed", type=int, default=7)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--save", type=Path, help="guarda consultas e alvos num ficheiro local")
+mode.add_argument("--replay", type=Path, help="reutiliza a mesma lista sobre uma cópia da mesma base")
+args = parser.parse_args()
+eng_path, db, N = args.engine, args.db, args.n
+if N < 0 or not Path(db).is_file():
+    parser.error("Erro: base ausente ou amostra negativa — Solução: indica uma cópia válida e N >= 0")
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("eng", eng_path)
 E = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(E)
-conn, path, backend = E.connect_path(db)
+if hasattr(E, "open_scratch_copy"):
+    conn, backend = E.open_scratch_copy(db)
+else:
+    conn, path, backend = E.connect_path(db)
 where, params = E.build_filter()
-rows = conn.execute("SELECT e.id, e.content, e.source FROM memory_entries e WHERE 1=1" + where, params).fetchall()
+rows = conn.execute("SELECT e.id, e.content, e.source FROM memory_entries e WHERE 1=1" + where + " ORDER BY e.id", params).fetchall()
 print(f"motor v{E.ENGINE_VERSION} · {db.split('/')[-1]} · {len(rows)} registos ativos · {backend}")
 
 
@@ -43,7 +57,7 @@ def tok(s):
 df = collections.Counter()
 for r in rows:
     df.update(set(tok(r["content"])))
-rng = random.Random(7)
+rng = random.Random(args.seed)
 sample = rng.sample(rows, min(N, len(rows)))
 
 
@@ -51,7 +65,7 @@ def keywords(r, k=4):
     ts = [t for t in set(tok(r["content"])) if len(t) >= 4 and 2 <= df[t] <= max(3, len(rows) // 50) and not t.isdigit()]
     if len(ts) < 2:
         return None
-    ts.sort(key=lambda t: df[t])
+    ts.sort(key=lambda t: (df[t], t))
     return rng.sample(ts[: max(k * 3, 8)], min(k, len(ts)))
 
 
@@ -79,31 +93,47 @@ else:                                              # motores v1–2: BM25, vetor
              "só hashing-256": lambda q: [e for e, _ in E.vector_search(conn, q, where, params, limit=20)]}
 
 
+cases = collections.defaultdict(list)
+if args.replay:
+    cases = json.loads(args.replay.read_text(encoding="utf-8"))
+    active = {r["id"] for r in rows}
+    if any(not targets or not set(targets) <= active for group in cases.values() for _, targets in group):
+        parser.error("Erro: alvos ausentes — Solução: usa uma cópia da mesma fotografia da base")
+
+
 def run(name, make_query, targets):
-    res, lat, n = collections.defaultdict(list), collections.defaultdict(list), 0
-    for r in sample:
-        q = make_query(r)
-        if not q:
-            continue
-        n += 1
-        tg = targets(r)
-        for mode, fn in MODES.items():
+    if not args.replay:
+        for row in sample:
+            query = make_query(row)
+            if query:
+                cases[name].append([query, sorted(targets(row))])
+    print(f"\n[{name}] consultas={len(cases[name])}")
+    for mode, fn in MODES.items():
+        rk, lat, recalls, errors, empty = [], [], [], 0, 0
+        for query, targets_ in cases[name]:
+            target = set(targets_)
             t0 = time.perf_counter()
             try:
-                order = fn(q)
-            except Exception:
-                order = []
-            lat[mode].append(time.perf_counter() - t0)
-            res[mode].append(next((i for i, e in enumerate(order[:20], 1) if e in tg), None))
-    print(f"\n[{name}] consultas={n}")
-    for mode in MODES:
-        rk, ls = res[mode], sorted(lat[mode])
-        if not rk:
-            continue
-        print(f"  {mode:<32} hit@1={sum(1 for x in rk if x == 1) / len(rk):.3f}"
-              f" hit@5={sum(1 for x in rk if x and x <= 5) / len(rk):.3f}"
-              f" MRR@20={sum(1 / x for x in rk if x) / len(rk):.3f}"
-              f"  p50={ls[len(ls) // 2] * 1000:5.0f} ms  p95={ls[int(len(ls) * .95)] * 1000:5.0f} ms")
+                order = fn(query)
+            except Exception as exc:
+                errors += 1
+                if errors == 1:
+                    print(f"Erro: {type(exc).__name__} na busca — Solução: confere o motor e a base",
+                          file=sys.stderr)
+                continue
+            lat.append(time.perf_counter() - t0)
+            empty += int(not order)
+            rk.append(next((i for i, e in enumerate(order[:20], 1) if e in target), None))
+            recalls.append(len(target.intersection(order[:5])) / len(target))
+        lat.sort()
+        summary = f"  {mode:<32} válidas={len(rk)} erros={errors} vazias={empty}"
+        if rk:
+            summary += (f" hit@1={rk.count(1) / len(rk):.3f}"
+                        f" hit@5={sum(1 for x in rk if x and x <= 5) / len(rk):.3f}"
+                        f" recall@5={sum(recalls) / len(rk):.3f}"
+                        f" MRR@20={sum(1 / x for x in rk if x) / len(rk):.3f}"
+                        f" p50={lat[len(lat) // 2] * 1000:.2f} ms p95={lat[int(len(lat) * .95)] * 1000:.2f} ms")
+        print(summary)
 
 
 by_head = collections.defaultdict(set)
@@ -117,3 +147,9 @@ run("pergunta em PT (stopwords + 3 termos)",
                if k and len(k) >= 2 else None)(keywords(r, 3)), lambda r: {r["id"]})
 run("título da secção → qualquer segmento dela", heading, lambda r: by_head[(r["source"], heading(r))])
 run("pedaços de identificador camelCase", lambda r: " ".join(camel_parts(r) or []) or None, lambda r: {r["id"]})
+
+conn.close()
+if args.save:
+    with args.save.open("x", encoding="utf-8", newline="\n") as f:
+        json.dump(cases, f, ensure_ascii=False, sort_keys=True, indent=2)
+        f.write("\n")
