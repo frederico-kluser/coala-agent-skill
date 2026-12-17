@@ -62,6 +62,9 @@ jobs:
       - name: Instalador — selftest offline
         run: python scripts/coala-install.py --selftest
 
+      - name: Regressões de memória, migração e avaliação
+        run: python -m unittest discover -s scripts/dev -v
+
       # Cada projeto recebe uma cópia EXATA do motor; a deste repositório não pode divergir.
       - name: Motor vendorizado é cópia exata
         run: cmp scripts/coala.py .agents/coala-coala-agent-skill/scripts/coala.py

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-coala.py — Motor de memória e CATÁLOGO do projeto, CoALA sobre SQLite (apenas stdlib) · v3.
+coala.py — Motor de memória e catálogo do projeto, CoALA sobre SQLite (apenas stdlib).
 
 Arquitetura (Sumers et al., "Cognitive Architectures for Language Agents"):
   - Memória Episódica    -> registos cronológicos ancorados no tempo (decisões, eventos)
@@ -61,7 +61,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 # ----------------------------------------------------------------- constantes
-ENGINE_VERSION = "3.0.0"
+ENGINE_VERSION = "4.0.0"
 SCHEMA_VERSION = 5               # v3: CID, v4: BM25F + catálogo, v5: validação antes do uso
 PHASES = ("analyze", "reproduce", "edit", "verify")
 RRF_K = 60                       # constante k da fórmula RRF (Cormack et al., 2009)
@@ -72,7 +72,7 @@ DEFAULT_BUDGET = 2000            # orçamento padrão do recall (tokens estimado
 SEARCH_BACKEND = "fts5-bm25f"    # o que `connect` devolve como backend (as v1–2 devolviam o backend vetorial)
 # pesos BM25F das colunas do índice (título, texto, identificadores partidos, metadados = tags+chave+fonte)
 BM25F_WEIGHTS = (4.0, 1.0, 1.5, 2.5)
-INDEX_VERSION = "2"              # muda quando o que vai para o índice muda → `init`/`reindex` reconstrói
+INDEX_VERSION = "3"              # muda quando o que vai para o índice muda → `init`/`reindex` reconstrói
 
 DB_ENV = "COALA_DB"
 AUTO_SYNC_ENV = "COALA_AUTO_SYNC"     # "0" desliga a sincronização automática do `recall`/`map`
@@ -678,8 +678,29 @@ def skill_dir_of_db(path: str):
 
 
 def project_root_of(skill_dir: str) -> str:
-    """<projeto>/.agents/<skill> -> <projeto>."""
-    return os.path.dirname(os.path.dirname(os.path.abspath(skill_dir)))
+    """A base explícita de outra worktree usa os ficheiros da árvore chamadora do mesmo repositório."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(skill_dir)))
+    cwd = os.path.realpath(os.getcwd())
+    if not os.path.exists(os.path.join(root, ".git")) or cwd == os.path.realpath(root):
+        return root
+
+    def git_dirs(path):
+        r = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel", "--git-common-dir"],
+                           capture_output=True, text=True, encoding="utf8", timeout=5)
+        if not r.returncode:
+            top, common = r.stdout.strip().splitlines()
+            return os.path.realpath(top), os.path.realpath(os.path.join(path, common))
+        return None, None
+
+    try:
+        current, shared = git_dirs(cwd)
+        if shared and current != os.path.realpath(root):
+            top, common = git_dirs(root)
+            if top == os.path.realpath(root) and common == shared:
+                return current
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        pass
+    return root
 
 
 def memory_skills_in(agents: str) -> list:
@@ -879,6 +900,16 @@ def entry_meta(kind: str, tags: str = None, key: str = None, source: str = None)
     return " ".join(p for p in parts if p).strip()
 
 
+def indexed_meta(conn, eid, kind, tags, key, source):
+    base = entry_meta(kind, tags, key, source)
+    if kind != "note":
+        return base
+    row = conn.execute("SELECT scope,symbol,conditions FROM note_context WHERE entry_id=?", (eid,)).fetchone()
+    if not row:
+        return base
+    return " ".join(t for t in (base, row[0], row[1], *json.loads(row[2]).values()) if t)
+
+
 def index_content(conn, backend: str, entry_id: int, content: str, title: str = None) -> int:
     """Parte o conteúdo em chunks e indexa-os (BM25F). `title` = título do índice (predef: entry_title)."""
     row = conn.execute("SELECT kind, tags, supersession_key, source FROM memory_entries WHERE id=?",
@@ -886,7 +917,7 @@ def index_content(conn, backend: str, entry_id: int, content: str, title: str = 
     kind, tags, key, source = (row[0] or "note", row[1], row[2], row[3]) if row else ("note", None, None, None)
     if title is None:
         title = entry_title(content, kind, source)
-    meta = entry_meta(kind, tags, key, source)
+    meta = indexed_meta(conn, entry_id, kind, tags, key, source)
     n = 0
     for ch in chunk_text(content):
         ident = ident_terms(f"{title}\n{ch}")
@@ -930,15 +961,16 @@ def rebuild_index(conn) -> int:
     try:
         entries = {r[0]: r[1:] for r in conn.execute(
             "SELECT id, kind, tags, supersession_key, source, content FROM memory_entries")}
-        upd, titles = [], {}
+        upd, titles, metadata = [], {}, {}
         for cid, eid, text, old_title in conn.execute("SELECT id, entry_id, text, title FROM chunks").fetchall():
             kind, tags, key, source, content = entries.get(eid, ("note", None, None, None, text))
             kind = kind or "note"
             if eid not in titles:                         # um doc já ingerido pela v3 guarda o caminho de cabeçalhos
-                titles[eid] = (old_title if kind == "doc" and old_title
+                titles[eid] = (old_title if kind in ("doc", "code") and old_title
                                else entry_title(content, kind, source))
+                metadata[eid] = indexed_meta(conn, eid, kind, tags, key, source)
             title = titles[eid]
-            upd.append((title, ident_terms(f"{title}\n{text}"), entry_meta(kind, tags, key, source), cid))
+            upd.append((title, ident_terms(f"{title}\n{text}"), metadata[eid], cid))
         conn.executemany("UPDATE chunks SET title=?, ident=?, meta=?, embedding=NULL WHERE id=?", upd)
         conn.execute("INSERT INTO chunks_idx(chunks_idx) VALUES('rebuild')")
         conn.execute("DROP TABLE IF EXISTS chunks_fts")   # índice de uma coluna das v1–2
@@ -1088,7 +1120,7 @@ def resolve_key_conflicts(conn, keys, ts: str) -> int:
 def insert_entry(conn, backend: str, memory_type: str, content: str, origin: str,
                  key: str = None, source: str = None, tags: str = None,
                  valid_from: str = None, valid_until: str = None,
-                 kind: str = "note", title: str = None):
+                 kind: str = "note", title: str = None, context=None):
     """
     Insere um registo + chunks/índice + proveniência. Se `key` (chave de
     supersessão) coincidir com registos ativos anteriores, cada um é suplantado
@@ -1104,6 +1136,9 @@ def insert_entry(conn, backend: str, memory_type: str, content: str, origin: str
         " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (memory_type, content, origin, key, ts, valid_from, valid_until, source, tags, cid, kind))
     entry_id = cur.lastrowid
+    if context:
+        conn.execute("INSERT INTO note_context(entry_id,scope,phase,symbol,revision,worktree,conditions)"
+                     " VALUES (?,?,?,?,?,?,?)", (entry_id, *context))
     index_content(conn, backend, entry_id, content, title=title)
     add_provenance(conn, entry_id,
                    f"Registado em {ts}; origem={origin}; fonte={source or 'n/a'}")
@@ -2024,7 +2059,8 @@ def run_ingest(conn, backend, cfg: dict, root: str, only: list = None, pdf_pages
     if has_sources:
         prev_rows = {r["path"]: r for r in conn.execute("SELECT * FROM ingest_sources")}
     head = git_head(root)
-    revision_changed = has_sources and (meta_get(conn, "sync_head", "") != (head or ""))
+    revision_changed = has_sources and (meta_get(conn, "sync_head", "") != (head or "")
+                                       or meta_get(conn, "sync_tree") != worktree_id(root))
     stats = {n: dict(files=0, segments=0, new=0, same=0, updated=0, expired=0, skipped=0)
              for n in rule_names}
     sigs = {r["name"]: rule_signature(cfg, r) for r in cfg["rules"]}
@@ -2152,6 +2188,7 @@ def run_ingest(conn, backend, cfg: dict, root: str, only: list = None, pdf_pages
     if not dry_run and not only:
         reconciled = reconcile_evidence(conn, root, head, force=full or revision_changed)
         meta_set(conn, "sync_head", head or "")
+        meta_set(conn, "sync_tree", worktree_id(root))
         meta_set(conn, "sync_warning", "; ".join(warnings)[:240])
         ent_new, edge_new = apply_graph(conn, cfg.get("graph"))
         meta_set(conn, "last_sync_at", now)
@@ -2231,7 +2268,7 @@ def auto_sync(conn, backend, skill: str, force: bool = False):
         head = git_head(root)
         state = tree_state(root, head)
         if (not force and state and time.time() - last < AUTO_SYNC_EVERY
-                and head == meta_get(conn, "sync_head") and state == meta_get(conn, "sync_state")):
+                and worktree_id(root) == meta_get(conn, "sync_tree") and head == meta_get(conn, "sync_head") and state == meta_get(conn, "sync_state")):
             return None, meta_get(conn, "sync_warning") or None
         cfg = load_ingest_config(cfgp)
         rep = run_ingest(conn, backend, cfg, root)
@@ -3184,6 +3221,43 @@ def _chunks(seq, n=500):
         yield seq[i:i + n]
 
 
+def note_evidence(conn, eid):
+    tables = table_names(conn)
+    out = {}
+    for table in ("note_context", "entry_anchors", "evidence_log"):
+        if table not in tables:
+            continue
+        order = " ORDER BY id" if table == "evidence_log" else " ORDER BY path" if table == "entry_anchors" else ""
+        out[table] = [{k: r[k] for k in r.keys() if k not in ("entry_id", "id", "mtime_ns", "size")}
+                      for r in conn.execute(f"SELECT * FROM {table} WHERE entry_id=?" + order, (eid,))]
+    return out
+
+
+def import_evidence(conn, eid, info):
+    """Copia metadados da versão, nunca a fila de trabalho provisória. Só colunas conhecidas."""
+    fields = {"note_context": ("scope", "phase", "symbol", "revision", "worktree", "conditions"),
+              "entry_anchors": ("path", "sha256", "selector", "excerpt_sha", "checked_sha", "status"),
+              "evidence_log": ("checked_at", "revision", "path", "sha256", "status", "result")}
+    try:
+        for table, keys in fields.items():
+            for record in info.get(table, []):
+                params = [record.get(k) for k in keys]
+                if any(v is not None and not isinstance(v, str) for v in params):
+                    raise ValueError
+                if table == "note_context":
+                    conditions = json.loads(record["conditions"])
+                    if not isinstance(conditions, dict) or not all(isinstance(v, str) for v in conditions.values()):
+                        raise ValueError
+                if table == "entry_anchors":
+                    path = record["path"]
+                    if not path or os.path.isabs(path) or ".." in path.replace("\\", "/").split("/"):
+                        raise ValueError
+                conn.execute(f"INSERT INTO {table}(entry_id,{','.join(keys)}) VALUES (?,{','.join('?' * len(keys))})",
+                             (eid, *params))
+    except (KeyError, TypeError, ValueError, AttributeError, sqlite3.IntegrityError):
+        raise UsageError("evidências malformadas", "confere coala_evidence na origem")
+
+
 def import_entries(dest, backend, src_path: str, key_prefixes=None, source_prefixes=None,
                    tags=None, ids=None, all_rows=False, with_graph=False, graph_entities=None,
                    dry_run=False) -> dict:
@@ -3275,6 +3349,8 @@ def import_entries(dest, backend, src_path: str, key_prefixes=None, source_prefi
                 (r["memory_type"], r["content"], r["origin_class"], r["supersession_key"],
                  r["recorded_at"], r["valid_from"], r["valid_until"], r["source"], r["tags"], cid, kind))
             new_id = cur.lastrowid
+            if kind == "note":
+                import_evidence(dest, new_id, note_evidence(src, r["id"]))
             index_content(dest, backend, new_id, r["content"])
             note = prov.get(r["id"])
             dest.execute("INSERT OR REPLACE INTO provenance(entry_id, note) VALUES (?,?)",
@@ -3420,7 +3496,7 @@ def jsonl_item(obj: dict, where: str, origin: str = "agent") -> dict:
                 raise UsageError(f"{where}: `superseded_by` inválido ({sb!r})", "usa o id do sucessor ou null")
         kind = obj.get("kind")
         item.update(content=content, origin=org, tags=tags, provenance=_opt_str(obj, "provenance", where),
-                    kind=kind if kind in KINDS else None)
+                    kind=kind if kind in KINDS else None, evidence=obj.get("coala_evidence"))
     else:                                                           # registo canónico
         if not isinstance(obj.get("schema"), str) or not obj["schema"].strip() or "body" not in obj:
             raise UsageError(f"{where}: registo canónico sem `schema`/`body`",
@@ -3545,6 +3621,8 @@ def import_jsonl(dest, backend, items: list, edges: list, label: str, add_tags=N
              it["valid_until"], it["source"], merge_tags(it["tags"], extra) if extra else it["tags"], cid,
              it.get("kind") or "note"))
         new_id = cur.lastrowid
+        if it.get("evidence") and it.get("kind") in (None, "note"):
+            import_evidence(dest, new_id, it["evidence"])
         index_content(dest, backend, new_id, it["content"])
         dest.execute("INSERT OR REPLACE INTO provenance(entry_id, note) VALUES (?,?)",
                      (new_id, (it["provenance"] + " | " if it["provenance"] else "")
@@ -3824,6 +3902,8 @@ def proposal(conn, args, root, old=None):
                 valid_from=args.valid_from, valid_until=args.valid_until, anchors=anchors,
                 scope=norm_rel_path(scope) or None, phase=getattr(args, "phase", None),
                 symbol=getattr(args, "symbol", None), conditions=conditions)
+    if origin == "owner" and not source:
+        raise UsageError("decisão sem fonte", "cita a instrução explícita do responsável com --source")
     if _redact_obj(data) != data:
         raise UsageError("a nota contém um possível segredo", "guarda só a localização da credencial")
     return data
@@ -3851,7 +3931,7 @@ def validate_claim(data, old, result):
     if old and old["origin_class"] == "owner" and data["origin"] != "owner":
         raise CoalaError("uma inferência não altera uma decisão do responsável",
                          "mantém a decisão ou regista nova decisão explícita com --origin owner e --source")
-    if data["origin"] == "untrusted":
+    if data["origin"] == "untrusted" or (old and old["origin_class"] == "untrusted" and data["origin"] != "owner"):
         raise CoalaError("dados externos não podem ser promovidos", "regista-os separadamente como untrusted")
     if not result or not (data["source"] or data["anchors"]):
         raise UsageError("falta evidência da nova versão",
@@ -3866,8 +3946,11 @@ def validate_claim(data, old, result):
 
 def write_note(conn, backend, data, root, head, old, result, candidate_id, similar):
     key, origin, content = data["key"], data["origin"], data["content"]
+    context = (data["scope"], data["phase"], data["symbol"], head, worktree_id(root),
+               json.dumps(data["conditions"], ensure_ascii=False))
     eid, replaced = insert_entry(conn, backend, data["type"], content, origin, key=key, source=data["source"],
-                                 tags=data["tags"], valid_from=data["valid_from"], valid_until=data["valid_until"])
+                                 tags=data["tags"], valid_from=data["valid_from"], valid_until=data["valid_until"],
+                                 context=context)
     if old:
         if not key and supersede_entry(conn, old["id"], eid, now_iso()):
             replaced.append(old["id"])
@@ -3879,9 +3962,6 @@ def write_note(conn, backend, data, root, head, old, result, candidate_id, simil
         for a, b in zip(entities, entities[1:]):
             link_entities(conn, a, b, "co-ocorre")
         link_entry_entities(conn, eid, entities)
-    conn.execute("INSERT INTO note_context(entry_id,scope,phase,symbol,revision,worktree,conditions)"
-                 " VALUES (?,?,?,?,?,?,?)", (eid, data["scope"], data["phase"], data["symbol"], head,
-                                             worktree_id(root), json.dumps(data["conditions"], ensure_ascii=False)))
     save_anchors(conn, eid, data["anchors"], head)
     evidence_event(conn, eid, head, "validated" if result else "recorded", result=result)
     if candidate_id:
@@ -3937,6 +4017,16 @@ def change_note(conn, backend, args, root):
         old = _fetch_rows(conn, ids).get(ids[0]) if ids else None
         if old and row_kind(old) != "note":
             raise CoalaError("a chave pertence ao catálogo", "usa uma chave própria para notas")
+    if old:
+        previous = conn.execute("SELECT scope,phase,symbol FROM note_context WHERE entry_id=?",
+                                (old["id"],)).fetchone()
+        if previous:
+            for field in ("scope", "phase", "symbol"):
+                data[field] = data[field] or previous[field]
+            scope = previous["scope"]
+            if (scope and data["scope"] != scope and not data["scope"].startswith(scope + "/")
+                    and not data["anchors"] and data["origin"] != "owner"):
+                raise UsageError("o escopo mudou", "indica --evidence para o novo escopo")
     if cmd in ("promote", "supersede"):
         if (old["id"] if old else None) != expected_id:
             raise CoalaError("a versão ativa mudou desde a proposta", "revê a nova versão e volta a propor")
@@ -4202,11 +4292,15 @@ def term_coverage(terms, row, ctx):
     """Independente do melhor BM25. Um acerto isolado não basta numa pergunta com vários conceitos."""
     if not terms:
         return 1.0
+    if all(t in STOPWORDS for t in terms):
+        return 0.0
+    conditions = json.loads(ctx.get("conditions", "{}"))
     text = " ".join(filter(None, [row["content"], row["tags"], row["supersession_key"], row["source"],
-                                  ctx.get("symbol"), ctx.get("scope"), ctx.get("conditions")]))
+                                  ctx.get("symbol"), ctx.get("scope"), *conditions.values()]))
     words = set(re.findall(r"[0-9a-z]+", fold(text + " " + ident_terms(text))))
-    hits = sum(t in words or any(w.startswith(stem_prefix(t) or t) for w in words) for t in terms)
-    return hits / len(terms)
+    stems = [(t, stem_prefix(t) or t) for t in terms]
+    hits = sum(t in words or any(w.startswith(st) for w in words) for t, st in stems)
+    return hits / len(terms) if hits >= min(2, len(terms)) else 0.0
 
 
 def compatible_history(conn, row, root, anchors, ancestry):
@@ -4253,7 +4347,7 @@ def select_notes(conn, hits, rows, args, root, head, terms, excluded, warnings):
         elif (row["memory_type"] == "episodic" and ctx.get("worktree")
               and ctx["worktree"] != worktree_id(root)):
             reason = "worktree"
-        elif not hit.get("exact") and (coverage < 0.34 or (len(terms) >= 2 and coverage * len(terms) < 1.99)):
+        elif not hit.get("exact") and coverage < 0.34:
             reason = "weak_match"
         elif hit.get("historical") and not compatible_history(conn, row, root, refs, ancestry):
             reason = "history"
@@ -4289,7 +4383,8 @@ def select_notes(conn, hits, rows, args, root, head, terms, excluded, warnings):
                  + 0.15 * (row["origin_class"] == "owner") + 0.20 * bool(h.get("exact")))
         h["score"] = dict(combined=round(score, 4), relevance=round(rel, 4), coverage=round(h["coverage"], 4),
                           recency=round(rec, 4))
-    return sorted(valid, key=lambda h: (bool(h.get("hint")), -h["score"]["combined"], -h["eid"]))
+    return sorted(valid, key=lambda h: (bool(h.get("hint")), not h.get("conflict"),
+                                       -h["score"]["combined"], -h["eid"]))
 
 
 def note_item(h, row, clip):
@@ -4449,6 +4544,12 @@ def pack_recall(args, notes, rows, docs, code, warnings, excluded, sync, head):
             if append_if_fits(payload["items"], item):
                 seen.append(tokens)
                 continue
+            # Um bloco longo não precisa monopolizar um orçamento pequeno.
+            if len(item["content"]) > 160:
+                item["content"] = item["content"][:160].rstrip() + "…"
+                if append_if_fits(payload["items"], item):
+                    seen.append(tokens)
+                    continue
             reason = "budget"
         excluded.append(dict(id=h["eid"], reason=reason))
     for w in warnings[:3]:
@@ -4768,7 +4869,6 @@ def cmd_review(args) -> int:
     """`review`: lista de trabalho de CONSOLIDAÇÃO (determinística, zero LLM) — o agente decide e corrige
     com `supersede`/`add --key`; nada é apagado nem reescrito aqui."""
     conn, path, backend, skill, root = _open(args)
-    now = now_iso()
     w, p = build_filter(kinds=["note"])
     notes = conn.execute("SELECT e.* FROM memory_entries e WHERE 1=1" + w + " ORDER BY e.recorded_at DESC", p).fetchall()
     candidates = []
@@ -4824,7 +4924,9 @@ def cmd_review(args) -> int:
         conn.close()
         return 0
     top = max(1, args.limit)
-    title = lambda n: entry_title(n["content"], "note", None, 80)       # noqa: E731
+    def title(n):
+        return UNTRUSTED_MARK if n["origin_class"] == "untrusted" else entry_title(n["content"], "note", None, 80)
+
     out = [f"# Revisão da memória — {len(notes)} nota(s) ativas · {path}",
            f"## Candidatos nesta árvore ({len(candidates)}) · promote <id> --result … / reject <id>"]
     for item in candidates[:top]:
@@ -4959,7 +5061,11 @@ def cmd_stats(args) -> int:
     expired = conn.execute(
         "SELECT COUNT(*) AS n FROM memory_entries WHERE superseded_by IS NULL"
         " AND valid_until IS NOT NULL AND valid_until <= ?", (now,)).fetchone()["n"]
-    active = total - superseded - expired
+    future = conn.execute("SELECT COUNT(*) FROM memory_entries WHERE superseded_by IS NULL"
+                          " AND valid_from > ? AND (valid_until IS NULL OR valid_until > ?)", (now, now)).fetchone()[0]
+    pending = conn.execute("SELECT COUNT(*) FROM candidates WHERE worktree=? AND state='pending'",
+                           (worktree_id(_root),)).fetchone()[0]
+    active = total - superseded - expired - future
     chunks_n = conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"]
     ents = conn.execute("SELECT COUNT(*) AS n FROM entity_nodes").fetchone()["n"]
     edges = conn.execute("SELECT COUNT(*) AS n FROM entity_edges").fetchone()["n"]
@@ -4967,7 +5073,8 @@ def cmd_stats(args) -> int:
                            " AND COALESCE(kind,'doc') != 'code'").fetchone()["n"]
     by_kind = {r[0]: r[1] for r in conn.execute(
         "SELECT COALESCE(kind,'note'), COUNT(*) FROM memory_entries WHERE superseded_by IS NULL"
-        " AND (valid_until IS NULL OR valid_until > ?) GROUP BY 1", (now,)).fetchall()}
+        " AND (valid_from IS NULL OR valid_from <= ?) AND (valid_until IS NULL OR valid_until > ?) GROUP BY 1",
+        (now, now)).fetchall()}
     code_files = conn.execute("SELECT COUNT(*) FROM code_files").fetchone()[0]
     symbols_n = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
     schema_v = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -4982,7 +5089,7 @@ def cmd_stats(args) -> int:
         "db": path, "size_bytes": size, "backend_vector": backend, "search_backend": backend,
         "schema_version": schema_v, "engine_version": ENGINE_VERSION,
         "entries": {"total": total, "active": active, "superseded": superseded,
-                    "expired": expired},
+                    "expired": expired, "future": future}, "pending_candidates": pending,
         "by_type": by_type, "by_origin": by_origin, "active_by_kind": by_kind,
         "chunks": chunks_n, "entities": ents, "edges": edges, "ingested_files": sources,
         "code_files": code_files, "symbols": symbols_n,
@@ -4994,7 +5101,8 @@ def cmd_stats(args) -> int:
         lines = [
             f"Base de dados: {path} ({human}, WAL ativo)",
             f"Esquema v{schema_v} · motor v{ENGINE_VERSION} · busca: {backend}",
-            f"Registos: {total} total · {active} ativos · {superseded} superados · {expired} expirados",
+            f"Registos: {total} total · {active} ativos · {superseded} superados · {expired} expirados"
+            f" · {future} futuros · {pending} candidatos nesta árvore",
             "  ativos por espécie: " + ("  ".join(f"{KIND_LABEL.get(k, k)}={v}" for k, v in sorted(by_kind.items()))
                                          or "—"),
             "  por tipo:    " + ("  ".join(f"{k}={v}" for k, v in sorted(by_type.items())) or "—"),
@@ -5039,6 +5147,10 @@ def cmd_export(args) -> int:
              "valid_until": r["valid_until"], "source": r["source"], "tags": r["tags"],
              "content": redact(r["content"]), "provenance": redact(prov.get(r["id"]) or ""),
              "kind": row_kind(r)}
+        if row_kind(r) == "note":
+            info = note_evidence(conn, r["id"])
+            if any(info.values()):
+                d["coala_evidence"] = _redact_obj(info)
         if ents.get(r["id"]):
             d["entities"] = ents[r["id"]]
         return d
@@ -5153,6 +5265,7 @@ def cmd_restore(args) -> int:
         raise UsageError("--from aponta para a própria base", "indica um ficheiro de backup diferente")
     src = open_ro(src_path)
     try:
+        check_schema_version(src)
         res = src.execute("PRAGMA quick_check").fetchone()[0]
         if "memory_entries" not in table_names(src) or res != "ok":
             raise CoalaError(f"{src_path} não é uma base CoALA íntegra (quick_check={res})",
@@ -5356,7 +5469,8 @@ def cmd_ingest(args) -> int:
     try:
         rep = run_ingest(conn, backend, cfg, root, only=only, pdf_pages=args.pdf_pages,
                          dry_run=args.dry_run, verbose=args.verbose, full=getattr(args, "full", False))
-        if not args.dry_run:
+        if not args.dry_run and not only:
+            meta_set(conn, "sync_state", tree_state(root, rep["git_commit"]) or "")
             meta_set(conn, "last_sync_check", repr(time.time()))
             conn.commit()
     finally:
@@ -6647,7 +6761,7 @@ def run_selftest() -> int:
               f"{[h.get('source') for h in srcx_hits]} {m_src[:120]!r}")
 
         # 95. --include-superseded sozinho devolve o HISTÓRICO (o superseded não conta como expirado)
-        first = radd("A porta do unicórnio é 8080.", key="porta-teste", origin="owner")
+        first = radd("A porta do unicórnio é 8080.", key="porta-teste", origin="owner", source="decisão inicial")
         run_cmd(cmd_supersede, db=rdb, id=first["id"], content="A porta do unicórnio passou a 8081.",
                 origin="owner", source="decisão do responsável", result="confirmado", tags=None,
                 valid_from=None, valid_until=None, json=True)

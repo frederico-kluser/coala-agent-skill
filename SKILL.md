@@ -1,11 +1,11 @@
 ---
 name: coala-agent-skill
-description: "Instala, atualiza (inclusive versões antigas) e diagnostica a memória + catálogo CoALA/SQLite LOCAL de um projeto: notas, documentos ingeridos e símbolos com ficheiro:linha em .agents/<projeto>-coala-agent-skill, com a skill local registada para os agentes. Use para 'instala a memória coala aqui', 'cataloga esta codebase', 'atualiza a coala antiga', 'doctor da memória', 'que projetos têm memória'. Não guarda nem recupera memórias: isso é a skill local do projeto."
+description: "Cria, atualiza e diagnostica a memória CoALA local de um projeto. Instala a skill por projeto, o catálogo SQLite/FTS5 e a validação de evidências. Usa para instalar a memória, catalogar código ou migrar uma base antiga. Para recordar ou aprender, usa a skill local do projeto."
 argument-hint: "[raiz-do-projeto] [--dry-run]"
 license: MIT
 metadata:
   maintainer: ondokai
-  version: 3.0.0
+  version: 4.0.0
   type: installer
 ---
 
@@ -16,7 +16,7 @@ CoALA/SQLite local e a **skill local** que os agentes chamam durante o desenvolv
 tem a sua; não existe memória global.
 
 ```bash
-INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
+INST="python3 $HOME/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
 ```
 
 Python 3 stdlib + SQLite FTS5, sem pip, sem rede, zero chamadas a LLM.
@@ -33,8 +33,12 @@ $INST install --project <raiz>             # 2. instala e sincroniza (repetir = 
 $INST doctor  --project <raiz>             # 3. verificação: 0 falhas
 ```
 
-O `install` já corre o primeiro `sync`: ingere os documentos (`ingest.json`) e cataloga o código.
-Se o projeto tiver a versão antiga, o `install` faz o `upgrade` sozinho. Para arrumar só a versão
+O `install` executa `sync` para ingerir documentos e catalogar o código. Depois, testa `recall` com
+um assunto e um símbolo reais do projeto. Uma lista de notas vazia é aceitável num projeto novo.
+Confere a definição no ficheiro e os avisos em `review`. Preserva o `ingest.json` do projeto.
+Se houver uma única instalação antiga, mesmo sem manifesto ou com motor 3 e nome atual, `install`
+encaminha para `upgrade`. O ensaio testa a migração em memória. A execução confere o histórico contra
+um backup SQLite, preserva o `ingest.json` e recusa versões mais recentes. Para arrumar só a versão
 antiga, ou todas de uma vez: `$INST upgrade --project <raiz> | --all [--dry-run]` (backup antes, sem
 perder registos). O comando manual `/coala-upgrade-agent-skill` faz o mesmo passo a passo.
 
@@ -66,15 +70,27 @@ skill local nunca tem o nome de uma skill global. Se a técnica mudar, muda `TEC
 ```bash
 COALA="python3 .agents/<projeto>-coala-agent-skill/scripts/coala.py"
 $COALA map                                  # 0. catálogo: código (o mais referenciado primeiro), docs, notas
-$COALA recall "<tarefa>" --budget 1500      # 1. pacote: notas por extenso + ponteiros (docs, código)
+$COALA recall "<tarefa>" --phase analyze --budget 1500
+$COALA recall "<sintoma>" --phase reproduce --path src --symbol <nome> --explain --budget 800
 $COALA search "<termos>" · symbols <nome> · refs <ficheiro>   # 2. ponteiros · definição ficheiro:linha · vizinhos
 $COALA get <id> [--neighbors 1]             # 3. texto completo — e depois abre o ficheiro apontado
-$COALA add --type semantic --key <assunto> --content "…"      # aprender (durável, verificado, novo)
-$COALA supersede <id> · sync · review · doctor · stats · backup · --help
+$COALA propose --type semantic --key <assunto> --content "…" --evidence <ficheiro>
+$COALA review --json
+$COALA promote <id-da-proposta> --result "<verificação e resultado observados>"
 ```
 
 A memória é o ponto de **entrada**; o código é a verdade — a skill local diz ao agente para confirmar
 com grep/leitura. O `recall`/`map` re-sincronizam sozinhos quando o projeto muda.
+
+### Contrato do motor 4
+
+- `recall` verifica as fontes antes de escolher notas. As fases são `analyze`, `reproduce`, `edit` e `verify`.
+  Um aviso de conflito com uma decisão do responsável precisa de confirmação na fonte.
+- As propostas ficam isoladas por árvore. `add` com texto novo numa chave existente e procedimentos do agente
+  entram na fila. Para procedimentos, inclui `--check` e `--evidence` ao propor. Valida o efeito no escopo
+  antes de promover. Descarta propostas incorretas com `reject`. As notas antigas ficam no histórico.
+- Instruções do responsável requerem `--origin owner` e fonte explícita. Não atribuas uma inferência ao dono.
+  Confere as ferramentas do projeto antes de executar qualquer teste sugerido.
 
 ## Quando NÃO usar
 
@@ -114,15 +130,16 @@ com FAIL) · `2` uso inválido · `3` dependência/instalação em falta.
 ## Testes
 
 ```bash
-python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor: 81 testes offline
-python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # instalador: 27 testes offline
+python3 ~/Agent-Skills/coala-agent-skill/scripts/coala.py --selftest          # motor offline
+python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py --selftest  # instalador offline
 ```
 
 ## Referências
 
 - `references/pesquisa-2026-10.md` — é este o melhor desenho? Pesquisa (artigos 2023–2026), medições em bases reais e o que mudou na v3 por causa disso.
 - `references/instalar.md` — guia completo: instalação, `ingest.json` (documentos + `code`), verificação, upgrade, remoção.
-- `references/schema.md` — esquema v4, índice BM25F, catálogo de código, âncoras, ingestão, importação, `forget`.
+- `references/arquitetura-v4.md` — decisões de arquitetura, avaliação e limites.
+- `references/schema.md` — esquema v5, índice BM25F, catálogo de código, âncoras, ingestão, importação, `forget`.
 - `references/coala.md` — o modelo CoALA e como cada peça se materializa aqui.
 - `references/template.md` — anatomia da skill por projeto.
 - `references/base-tecnica.md` + `references/fundamentacao-coala-sqlite.md` — base técnica original (origem declarada).

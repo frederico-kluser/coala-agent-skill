@@ -29,8 +29,10 @@ Python standard library and SQLite FTS5 only: no pip, no network, no LLM calls.
 - **CoALA memory** — episodic, semantic and procedural notes with provenance
   (`owner` > `agent` > `system` > `untrusted`; `system` = automation). Facts are superseded, never
   rewritten; nothing is deleted except `forget --tag`, which erases for privacy.
-- **Freshness** — a note is anchored to the files it cites and warns when they change; `recall` and
-  `map` re-sync on their own and only re-read what changed.
+- **Evidence before selection** — `recall` checks the revision and cited files before it removes
+  duplicates or spends the budget. It flags conflicting owner decisions and withholds stale advice.
+- **Review queue** — proposals stay in their worktree until the agent checks the result. Promotion
+  verifies the sources and the expected previous version in a single transaction.
 - **Safe installer** — idempotent `install`, `doctor`, backup and restore, and an `upgrade` command
   that moves older installations to the current layout without losing a record.
 
@@ -62,7 +64,7 @@ touched.
 Install the memory and catalog into a project:
 
 ```bash
-INST="python3 ~/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
+INST="python3 $HOME/Agent-Skills/coala-agent-skill/scripts/coala-install.py"
 $INST install --project /path/to/project --dry-run   # plan, writes nothing
 $INST install --project /path/to/project             # install and run the first sync
 $INST doctor  --project /path/to/project             # expect 0 failures
@@ -75,7 +77,8 @@ project root, an agent then uses:
 ```bash
 COALA="python3 .agents/<project>-coala-agent-skill/scripts/coala.py"
 $COALA map                                  # level 0: what exists (code, documents, notes)
-$COALA recall "<task>" --budget 1500        # level 1: relevant notes in full + pointers
+$COALA recall "<task>" --phase analyze --budget 1500
+$COALA recall "<symptom>" --phase reproduce --path src --symbol createOrder --budget 800 --explain
 $COALA search "<terms>"                     # level 2: pointers (id, title, excerpt, file)
 $COALA symbols <name>                       #          where a symbol is defined (file:line)
 $COALA refs <file>                          #          who uses it and what it uses (one hop)
@@ -90,10 +93,32 @@ Inside an agent that loads skills, the same two operations are available as comm
 `/coala-agent-skill` (install into a project) and `/coala-upgrade-agent-skill` (upgrade an older
 installation).
 
+## Learning in engine 4
+
+A changed `add --key` and a new agent procedure now return `candidate_id`. The active version stays
+available until a proposal passes review. Scripts that used to expect immediate replacement must
+handle the pending state. Adapt these example paths to the project.
+
+```bash
+$COALA propose --type procedural --key orders/retry --phase verify --scope src \
+  --content "Repeat the request with the original idempotency key" \
+  --evidence "src/orders.py#createOrder" --evidence "tests/orders.py#test_retry" \
+  --check "test_retry" --expected "The original order is returned"
+$COALA review --json
+# Verify the test in the current checkout before recording its result.
+$COALA promote <candidate-id> --result "<observed result>"
+$COALA get <entry-id> --provenance
+```
+
+Use `reject <candidate-id>` when the test fails. An explicit `supersede <entry-id>` requires a source
+or file evidence and a verified `--result`. Only another explicit owner decision can replace an owner
+decision. `recall --json` shares the text excerpt and includes its own size estimate. Use `get` to
+retrieve full content. See the [architecture and evaluation notes](references/arquitetura-v4.md).
+
 ## Upgrading older installations
 
-Projects installed with engine 1.x or 2.x (folders named `<project>-agent-skill`,
-`<project>-memory-agent-skill` or `<project>-coala-memory-agent-skill`) are upgraded in place:
+Use the same command for engines 1.x through 3.x, including projects whose directory already has
+the current name. The dry run rehearses schema migration on a disposable copy.
 
 ```bash
 $INST list                                   # which installations are old
@@ -102,8 +127,8 @@ $INST upgrade --project <root>               # backup, rename, migrate, sync, do
 $INST upgrade --all --dry-run                # every project under ~/Projects and ~/Agent-Skills
 ```
 
-The upgrade backs up the database first, leaves a symlink from the old folder name to the new one,
-and never deletes or rewrites a memory record.
+The upgrade takes a SQLite backup, retains old paths through a symlink when renaming and checks
+the original records against the snapshot. It preserves `ingest.json` and refuses newer schemas.
 
 ## Does it work?
 
@@ -153,6 +178,7 @@ Both suites are offline and deterministic, and run against temporary databases a
 ```bash
 python3 scripts/coala.py --selftest          # engine
 python3 scripts/coala-install.py --selftest  # installer
+python3 -m unittest discover -s scripts/dev -v
 ```
 
 ## Contributing
